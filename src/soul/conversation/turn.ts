@@ -15,7 +15,7 @@ import type {
 } from '../../shared/ports.ts'
 import { nowLocal, systemClock, timeHHMM } from '../../shared/time.ts'
 import type { Clock } from '../../shared/time.ts'
-import { pickRelevantWorldFacts } from '../persona/pack.ts'
+import { pickRelevantWorldFacts, pickVoiceAnchors } from '../persona/pack.ts'
 import type { PersonaPack } from '../persona/pack.ts'
 import type { BodyEngine } from '../body/engine.ts'
 import { intimacyTierOf } from '../memory/engine.ts'
@@ -28,6 +28,8 @@ import type { LoopStopReason, PriceTable } from '../agent/loop.ts'
 // 极短无信息寒暄判据：命中白名单寒暄才跳过后处理 LLM 抽取，直接省掉 ~40% 辅助调用。
 // P1-CONV-02：删除通用 `t.length <= 2` 跳过规则，确保“抱歉”“去死”“垃圾”等两字冒犯/道歉全部正常进入情绪与关系抽取！
 const COLD_OR_HOSTILE_RE = /(滚|闭嘴|别吵|别烦|烦死|好烦|懒得|随便|呵呵|无语|走开|讨厌|烦不烦|真烦|傻逼|智障|废物|去死|垃圾|别发了|^哦+[。.~…\s]*$)/i
+const PUSHBACK_RE = /(不对|错了|明明|大家都|难道不|你必须|听我的|肯定|就是这样|承认吧|别杠|你也同意|记错了|瞎说|装清高|凭什么)/
+const EXPLICIT_CALL_RE = /(叫我|喊我|称呼我|我叫|名字是|改叫|可以叫)/
 const TRIVIAL_RE = /^(嗯+|啊+|好+|行+|ok|好的|好呀|好哒|收到|谢谢|晚安|早安|在吗|在不在|哈哈+|嘿嘿+|笑死|确实|是的|没错|懂了|知道了|拜拜|再见|1|6+)[。！？!?~～…\s]*$/i
 
 export function isTrivialMessage(text: string): boolean {
@@ -316,9 +318,17 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
     dynamicParts.push(`相关世界记忆：\n${worldSnippet}`)
   }
 
-  // HumanLM 启发式轻量隐状态对齐（0 训练、保 Prefix Cache）：
-  // 冲突/低落/冷淡、初见陌生/刚认识阶段、或连续发问回合时，启用 1 句隐藏 <inner> 锚定「立场 + 目的 + 表达节奏」；
-  // 严禁改写静态 System 或开启 DeepSeek Thinking+tools，只给私密锚点区，绝不替角色做决定。
+  // ContextEcho 单轮正样本口语锚点（放末尾动态块，不污染静态 Prefix Cache，将模型从 Assistant Axis 拉回角色原声）
+  if (input.mode === 'chat') {
+    const anchors = pickVoiceAnchors(deps.persona, rel.turns + history.length + now.getMinutes(), 2)
+    if (anchors.length > 0) {
+      dynamicParts.push(`语感参考（只取轻盈自然的口吻与短句节奏，不要照抄内容）：「${anchors.join('」 / 「')}」`)
+    }
+  }
+
+  // HumanLM + Dialogue Act + SPINE 轻量隐状态对齐（0 训练、保 Prefix Cache）：
+  // 私聊每轮及群聊关键回合启用 1 行紧凑 <inner> 锚定「对话行为 + 独立判断 + 口吻」；
+  // 遇到观点施压/冲突时执行 SPINE 从零独立重审，剥离后不发给对方也不进历史。
   const recentAssistant = input.mode === 'chat'
     ? history.filter((m) => m.role === 'assistant').slice(-2)
     : []
@@ -328,22 +338,28 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   if (input.mode === 'chat' && lastEndedWithQuestion) {
     dynamicParts.push(
       consecutiveQuestions >= 2
-        ? '你刚才连续两轮都在句尾反问对方了。'
+        ? '你刚才连续两轮都在句尾问对方问题了，这一轮优先接话或分享近况，说完就停。'
         : '你上一轮已经在句尾问过对方问题了。',
     )
   }
 
+  const isPushback = input.mode === 'chat' && PUSHBACK_RE.test(input.text)
   const useInnerMonologue = input.mode === 'chat'
     && (
-      isStrained
+      !isGroup
+      || isStrained
+      || isPushback
       || bodyState.pad.p < deps.body.baseline.p - 0.16
       || COLD_OR_HOSTILE_RE.test(input.text)
-      || rel.stage === 'stranger'
-      || rel.stage === 'acquaintance'
       || lastEndedWithQuestion
     )
   if (useInnerMonologue) {
-    dynamicParts.push('（开口前可先用 <inner>...</inner> 写一句只给自己看的简短锚点：此刻你对他的立场、这句的真实目的、以及表达节奏——比如是否直接说完就停而不刻意反问；<inner> 里的内容不会发给对方，也不会记进对话历史。）')
+    const spineHint = (isPushback || isStrained || COLD_OR_HOSTILE_RE.test(input.text))
+      ? '对方此刻带有观点施压或情绪摩擦，先在「独立判断」里抛开对方想听什么、从零按自己的见闻站稳立场，再用温柔但清楚的口吻说出来。'
+      : ''
+    dynamicParts.push(
+      `（开口前先写一行简短的 <inner>行为:接话/分享当下见闻/表达困惑/温和坚持/静静陪着/提问 | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的自然口语回复。${spineHint}「提问」不是默认选项，尤其打招呼或刚问过时优先自然接话；不要凭空编造正在削木头或做拼图，只有此刻状态里真在做某事才顺口提；说话简短轻盈（多数 1–2 句、25–50 字内），不用破折号「——」和「我这边/所以」书面腔；<inner> 里的内容不会发给对方，也不会记进对话历史。）`,
+    )
   }
 
   // 3) 跑灵魂原生轻量 Agent Loop（P0-3：默认固定一致的工具层顺序，保 Prefix Cache）
@@ -484,6 +500,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
         extracted,
         userId: input.userId,
         who,
+        rawDisplayName: input.userName,
         threadKey: input.threadKey,
         isGroup,
         userText: input.text,
@@ -591,6 +608,7 @@ function applyExtraction(
     extracted: UnifiedExtract
     userId: string
     who: string
+    rawDisplayName?: string
     threadKey: string
     isGroup: boolean
     userText: string
@@ -598,7 +616,7 @@ function applyExtraction(
     traceId: string
   },
 ): void {
-  const { extracted, userId, who, threadKey, isGroup, userText, now, traceId } = ctx
+  const { extracted, userId, who, rawDisplayName, threadKey, isGroup, userText, now, traceId } = ctx
 
   // 1) 写入事实记忆（L0_external 一手用户陈述）+ 联动改称呼与旧称呼记忆双时态失效
   const stamp = nowLocal(now)
@@ -620,23 +638,28 @@ function applyExtraction(
     })
     const nextCall = f.call?.trim() ?? ''
     if (nextCall) {
-      const prevRel = deps.relations.get(userId)
-      const prevCall = prevRel.callName
-      const changed = !prevRel.customCall || prevCall !== nextCall
-      if (changed) {
-        deps.relations.setCall(userId, nextCall)
-        // 旧名字/称呼事实标记为已失效，防止旧昵称继续被高频召回引发认知分裂
-        for (const old of deps.store.memoriesAbout(userId, 20)) {
-          if (saved && old.id === saved.id) continue
-          if (old.kind !== 'fact') continue
-          if (old.text.includes(nextCall)) continue
-          const mentionsOld = (prevCall && prevCall !== userId && old.text.includes(prevCall))
-            || /(名字|昵称|叫他|叫她|称呼)/.test(old.text)
-          if (mentionsOld) {
-            deps.store.invalidateMemory(old.id, saved?.id ?? null, stamp)
+      const sameAsDefaultNick = Boolean(rawDisplayName?.trim()) && nextCall === rawDisplayName!.trim()
+      const userExplicitlyNamed = EXPLICIT_CALL_RE.test(userText)
+      // 防止仅仅看到默认 QQ 昵称就被锁死为 custom_call=1
+      if (!sameAsDefaultNick || userExplicitlyNamed) {
+        const prevRel = deps.relations.get(userId)
+        const prevCall = prevRel.callName
+        const changed = !prevRel.customCall || prevCall !== nextCall
+        if (changed) {
+          deps.relations.setCall(userId, nextCall)
+          // 旧名字/称呼事实标记为已失效，防止旧昵称继续被高频召回引发认知分裂
+          for (const old of deps.store.memoriesAbout(userId, 20)) {
+            if (saved && old.id === saved.id) continue
+            if (old.kind !== 'fact') continue
+            if (old.text.includes(nextCall)) continue
+            const mentionsOld = (prevCall && prevCall !== userId && old.text.includes(prevCall))
+              || /(名字|昵称|叫他|叫她|称呼)/.test(old.text)
+            if (mentionsOld) {
+              deps.store.invalidateMemory(old.id, saved?.id ?? null, stamp)
+            }
           }
+          deps.store.logTrace({ traceId, event: 'call_changed', level: 'info', data: { userId, from: prevCall, call: nextCall } })
         }
-        deps.store.logTrace({ traceId, event: 'call_changed', level: 'info', data: { userId, from: prevCall, call: nextCall } })
       }
     }
   }

@@ -387,6 +387,15 @@ ${inp.currentActivity ? '- 接着做手上这件事 → {"do":"stay"}\n' : ''}- 
   }
 }
 
+// 剥离活动思绪里偶发混入的括号舞台动作旁白，如「（指尖悬在半空）原来如此」→「原来如此」
+export function stripStageDirections(text: string): string {
+  return text
+    .replace(/^[（(][^）)]{1,32}[）)]\s*/u, '')
+    .replace(/\s*[（(][^）)]{1,24}[）)]\s*/gu, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 // ── 5) 活动思绪 & 自然主动措辞 ───────────────────────────────────────
 export async function composeActivityThinking(
   deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
@@ -398,7 +407,9 @@ export async function composeActivityThinking(
       messages: [
         {
           role: 'system',
-          content: `你就是${deps.persona.name}。${deps.persona.identity.slice(0, 800)}\n你正在${inp.def.place}，${inp.def.label}。这是一个人的时候，没人看着你。只用一句话写出你心里此刻冒出来的念头（≤60字）。`,
+          content: `你就是${deps.persona.name}。${deps.persona.identity.slice(0, 800)}
+你正在${inp.def.place}，${inp.def.label}。这是一个人的时候，没人看着你。
+只用一句话写出你心里此刻冒出来的念头（≤60字）：直接写心声，不要用括号写动作旁白，也不要套用「A和B不是一回事」这类抽象哲理句。`,
         },
         { role: 'user', content: `此刻状态：\n${inp.bodyFacts}` },
       ],
@@ -415,7 +426,8 @@ export async function composeActivityThinking(
       reasoningTokens: res.usage.reasoningTokens,
       estCostCny: estimateCostCny(res.usage, deps.priceTable),
     })
-    return res.content.trim().replace(/^["'「]|["'」]$/g, '').slice(0, 100)
+    const cleaned = stripStageDirections(res.content.trim().replace(/^["'「]|["'」]$/g, ''))
+    return cleaned.slice(0, 100)
   } catch {
     return ''
   }
@@ -423,7 +435,7 @@ export async function composeActivityThinking(
 
 export async function composeOutreach(
   deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
-  inp: { traceId: string; purpose: string; relationFacts: string; memoryFacts: string; bodyFacts: string; now?: Date },
+  inp: { traceId: string; purpose: string; relationFacts: string; memoryFacts: string; bodyFacts: string; recentLife?: string; now?: Date },
   signal?: AbortSignal,
 ): Promise<string | null> {
   const now = inp.now ?? new Date()
@@ -431,11 +443,15 @@ export async function composeOutreach(
   const greetings = deps.persona.greeting.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean)
   const anchor = greetings.length > 0 ? greetings[Math.floor(Math.random() * greetings.length)]! : ''
   const system = `你就是${deps.persona.name}。${deps.persona.identity.slice(0, 1000)}
-现在时间是 ${nowLocal(now)}（${slotLabel}）。你想主动给对方发一条消息（不是回复，是你先开口）。
-注意分清「现在是${slotLabel} ${timeHHMM(now)}」和「以前聊天时的时间」，绝不要把半夜的旧话题说成此刻是深夜。只说要说的话，自然简短。`
+现在时间是 ${nowLocal(now)}（${slotLabel}）。你想主动给对方发一条 QQ 消息（不是回复，是你先开口）。
+要点：
+- 分清「现在是${slotLabel} ${timeHHMM(now)}」和「以前聊天时的时间」，不要把半夜的旧话题说成此刻是深夜。
+- 如果只是好久没聊，优先顺手分享一件你最近刚做过的小事或刚看到的东西来自然搭话，不要干巴巴重复上次没聊完的旧问题。
+- 口语简短轻快（1–2 句），不用破折号「——」，不用「我这边……所以今天想再问问你」这类书面回访腔。`
   const user = [
     `现在时间：${nowLocal(now)}（${slotLabel}）`,
     `缘由：${inp.purpose}`,
+    ...(inp.recentLife?.trim() ? [`你最近刚做过的事（可以顺手聊起）：\n${inp.recentLife.trim()}`] : []),
     `关于眼前人：\n${inp.relationFacts}`,
     ...(inp.memoryFacts ? [`记得的相关事：\n${inp.memoryFacts}`] : []),
     `此刻状态：\n${inp.bodyFacts}`,

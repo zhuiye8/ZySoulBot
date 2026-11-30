@@ -645,6 +645,13 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         isBackground: true,
         nameOf: (u) => soul.relations.nameOf(u),
       })
+      const recentWorks = soul.store.listWorks(undefined, 2).map((w) => `写了一篇《${w.title}》`)
+      const recentLifeMems = soul.store.recentMemories(12)
+        .filter((m) => m.provenance === 'L2_internal' && m.kind === 'experience')
+        .slice(0, 2)
+        .map((m) => m.text.slice(0, 60))
+      const recentLife = [...recentWorks, ...recentLifeMems].slice(0, 3).map((x) => `- ${x}`).join('\n')
+
       const text = await composeOutreach(
         { model, store: soul.store, persona: soul.persona, priceTable },
         {
@@ -658,6 +665,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
           }),
           memoryFacts: recalled.text,
           bodyFacts: soul.body.renderBodyFacts(now),
+          recentLife,
           now,
         },
       )

@@ -445,15 +445,21 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
     const pick: MemoryItem = candidates[Math.floor(rand() * candidates.length)]!
     this.recentWandered.set(pick.id, nowMs)
 
+    const recentTopics = [
+      ...this.store.listWorks(undefined, 3).map((w) => w.title),
+      ...this.store.listDesires(['active', 'fulfilled']).slice(0, 4).map((d) => d.want),
+    ].slice(0, 4)
+
     const system = `你就是${deps.persona.name}。${deps.persona.summary || deps.persona.identity.slice(0, 140)}
 现在是 ${timeHHMM(now)}，身边安静，没人找你说话。刚才脑海里忽然浮起一条记忆。
-它有没有让你联想到什么？什么都没想出来是最正常的（选 none），绝不硬凑，也不要反复套用同一种比喻或套话。
+它有没有让你联想到什么？什么都没想出来是最正常的（选 none），绝不硬凑，不要重复套用「A和B不是一回事」「隔着一层纸」这类哲理套话，也不要反复围绕刚做过的同一个话题打转。
 只输出严格 JSON：
 - 没特别想法：{"kind":"none"}
 - 只是心里泛起一点情绪：{"kind":"feeling","affect":"affection|curiosity|sadness|humor|neutral","intensity":0.35,"feelingNote":"一句话"}
 - 冒出一个想做的念头：{"kind":"thought","want":"我想...","why":"刚想起...","exitKind":"experience|create_work|social|build_skill","aboutUser":"若冲着具体人填其ID，否则留空"}`
 
-    const user = `此刻状态：\n${deps.body.renderBodyFacts(now, undefined, { includeInternalCauses: false })}\n\n浮上来的记忆（${pick.createdAt.slice(0, 10)}）：\n${pick.text}${pick.about.length ? `\n（相关人：${pick.about.join('、')}）` : ''}`
+    const topicNote = recentTopics.length > 0 ? `\n\n近期已经反复琢磨过的话题（尽量别再重复）：\n${recentTopics.map((t) => `- ${t}`).join('\n')}` : ''
+    const user = `此刻状态：\n${deps.body.renderBodyFacts(now, undefined, { includeInternalCauses: false })}\n\n浮上来的记忆（${pick.createdAt.slice(0, 10)}）：\n${pick.text}${pick.about.length ? `\n（相关人：${pick.about.join('、')}）` : ''}${topicNote}`
 
     try {
       const res = await deps.model.complete({

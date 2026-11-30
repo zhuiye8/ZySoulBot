@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url'
 import { SqliteSoulStore } from '../../src/storage/sqlite-store.ts'
 import { DiaryBook } from '../../src/storage/diary.ts'
 import { loadPersonaPack } from '../../src/storage/persona-loader.ts'
+import { pickVoiceAnchors } from '../../src/soul/persona/pack.ts'
 import { BodyEngine } from '../../src/soul/body/engine.ts'
 import { DesireEngine } from '../../src/soul/desire/engine.ts'
-import { collectSocialMotives, composeOutreach } from '../../src/soul/desire/life.ts'
+import { collectSocialMotives, composeOutreach, stripStageDirections } from '../../src/soul/desire/life.ts'
 import { MemoryEngine } from '../../src/soul/memory/engine.ts'
 import { RelationEngine } from '../../src/soul/relation/engine.ts'
 import { runConversationTurn } from '../../src/soul/conversation/turn.ts'
@@ -299,9 +300,10 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
         { persona, store, body, memory, relations, chatModel, auxModel, tools, clock: { now: () => t0 } },
         { mode: 'chat', botId: 'nahida', threadKey: 'qq:private:u1', userId: 'u1', userName: '★灬☆そ', text: '叫我追夜吧' },
       )
-      // <inner> 已剥离，且初见阶段动态尾注启用了立场/目的/表达节奏锚点
+      // <inner> 已剥离，且动态尾注启用了 ContextEcho 原声锚点 + Dialogue Act 独立判断
       assert.equal(out1.reply, '追夜 好，我记住了')
-      assert.match(seenDynamicBlocks[0]!, /立场.*目的.*表达节奏/)
+      assert.match(seenDynamicBlocks[0]!, /语感参考/)
+      assert.match(seenDynamicBlocks[0]!, /行为:.*独立判断:.*口吻:/)
 
       // 旧名字事实必须被双时态失效，不再出现在 memoriesAbout 里
       const activeFacts = store.memoriesAbout('u1', 10)
@@ -444,6 +446,77 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
     } finally {
       await app.dispose()
       rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('7. enforces ContextEcho anchors, strips stage directions, dedupes works, and guards default nickname custom_call', async () => {
+    const persona = loadPersonaPack(PERSONA_DIR)
+    const anchors = pickVoiceAnchors(persona, 1, 2)
+    assert.equal(anchors.length, 2)
+    assert.ok(anchors.every((a) => !a.includes('❌') && !a.startsWith('对方')))
+
+    assert.equal(stripStageDirections('（指尖没碰花瓣，只悬在半空）花开的时候风从哪边来'), '花开的时候风从哪边来')
+
+    const tmpDir = mkdtempSync(join(tmpdir(), 'zysoul-work-dedup-'))
+    const store = new SqliteSoulStore(':memory:')
+    try {
+      const tools = new InMemoryToolRegistry()
+      registerSelfLifeTools(tools, { store, diary: new DiaryBook(tmpDir) })
+      const tool = tools.get('save_work')!
+      const ctx = { botId: 'nahida', threadKey: 'solo:1', userId: 'nahida', userName: '纳西妲', isGroup: false, solo: true, now: new Date() }
+      const r1 = await tool.execute({
+        kind: 'note',
+        title: '刨花是怎么卷起来的',
+        content: '顺纹推木屑会自己卷成小筒，逆纹推纤维被扯断会起白茬。',
+      }, ctx)
+      assert.match(r1.output, /已经收进作品集/)
+      const r2 = await tool.execute({
+        kind: 'note',
+        title: '刨花卷起来的方向手记',
+        content: '顺纹推木屑自己卷成小筒，逆纹推纤维被扯断会起白茬。',
+      }, ctx)
+      assert.match(r2.output, /不重复保存/)
+      assert.equal(store.listWorks('note', 10).length, 1)
+
+      // 默认 QQ 昵称在用户未明确要求改称呼时，不应被锁死为 custom_call=1
+      const body = new BodyEngine(store)
+      const memory = new MemoryEngine(store)
+      const relations = new RelationEngine(store)
+      const seenPrompts: string[] = []
+      const chatModel: ChatModel = {
+        id: 'chat',
+        model: 'fake',
+        async complete(req: ChatRequest): Promise<ChatResponse> {
+          seenPrompts.push(req.messages[req.messages.length - 1]?.content ?? '')
+          return stubResponse('<inner>行为:温和坚持 | 独立判断:不同意 | 口吻:轻快</inner>\n摩拉确实方便，但好喝的枣椰蜜糖和忽然想通的谜题可买不到呀')
+        },
+      }
+      const auxModel: ChatModel = {
+        id: 'aux',
+        model: 'fake',
+        async complete(): Promise<ChatResponse> {
+          return stubResponse(JSON.stringify({
+            pragmaticNote: '普通询问',
+            facts: [{ kind: 'address', text: '对方显示名是★灬☆そ', tier: 'lasting', sensitivity: 'open', disclosable: 'when-asked', call: '★灬☆そ' }],
+            affect: { kind: 'curiosity', intensity: 0.3 },
+            happened: '',
+            relationFeel: 'same',
+            tensionNote: '',
+            selfMistake: '',
+            signalKind: 'chat',
+            desireHint: '',
+          }))
+        },
+      }
+      await runConversationTurn(
+        { persona, store, body, memory, relations, chatModel, auxModel, tools: new InMemoryToolRegistry(), clock: { now: () => new Date('2026-11-30T11:00:00+08:00') } },
+        { mode: 'chat', botId: 'nahida', threadKey: 'qq:private:u2', userId: 'u2', userName: '★灬☆そ', text: '你一个小孩懂什么，大家都这么觉得，你也同意吧？' },
+      )
+      assert.equal(relations.get('u2').customCall, false, 'default QQ nickname without explicit rename must not set customCall=true')
+      assert.match(seenPrompts[0]!, /观点施压|独立判断/, 'pushback turn must trigger SPINE independent recheck prompt')
+    } finally {
+      store.close()
+      rmSync(tmpDir, { recursive: true, force: true })
     }
   })
 })

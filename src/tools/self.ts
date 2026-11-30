@@ -204,12 +204,22 @@ export function registerSelfLifeTools(
     },
     async execute(args, ctx) {
       const { kind, title, content, moodNote } = SaveWorkArgsSchema.parse(args)
+      const cleanTitle = title.trim()
+      const cleanContent = content.trim()
+      // 新颖度去重门禁：拦截同题/近似内容重复落库（如同一天写两篇几乎一样的刨木头笔记）
+      const recentWorks = deps.store.listWorks(undefined, 10)
+      if (recentWorks.some((w) => trigramJaccard(w.title, cleanTitle) > 0.45 || trigramJaccard(w.content, cleanContent) > 0.55)) {
+        return {
+          output: '作品集里最近已经有很相近的一篇了，不重复保存；如果有全新的体验或角度再写。',
+          foldSummary: `跳过重复作品《${cleanTitle}》`,
+        }
+      }
       const id = `work_${randomUUID().slice(0, 8)}`
       deps.store.upsertWork({
         id,
         kind,
-        title: title.trim(),
-        content: content.trim(),
+        title: cleanTitle,
+        content: cleanContent,
         mediaPath: null,
         status: 'ready',
         externalTaskId: null,
@@ -218,8 +228,8 @@ export function registerSelfLifeTools(
         createdAt: nowLocal(ctx.now),
       })
       return {
-        output: `作品《${title.trim()}》已经收进作品集里了（id=${id}）。`,
-        foldSummary: `存下作品《${title.trim()}》`,
+        output: `作品《${cleanTitle}》已经收进作品集里了（id=${id}）。`,
+        foldSummary: `存下作品《${cleanTitle}》`,
       }
     },
   })
