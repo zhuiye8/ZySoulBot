@@ -7,17 +7,17 @@
     "durationMin": [20, 40],
     "yields": "sight",
     "effects": { "energy": -0.05, "pad": { "p": 0.08, "a": 0.05 }, "drives": { "curiosity": -0.1 } },
-    "source": "原创活动，取材于角色对须弥日常的好奇"
+    "source": "官方语音「早上好…」：这世上有太多的东西都是过时不候的呢"
   },
   {
     "id": "listen_dreams",
     "label": "去「品梦一刻」坐着，安静听人讲他们的梦",
-    "place": "须弥城·梦的分享会",
+    "place": "须弥城·品梦一刻",
     "times": ["noon", "afternoon"],
     "durationMin": [30, 60],
     "yields": "sight",
     "effects": { "energy": -0.06, "pad": { "p": 0.1, "a": -0.02 }, "drives": { "companionship": -0.08, "curiosity": -0.12 } },
-    "source": "原创活动，取材于智慧主之章第一幕的梦境交流"
+    "source": "3.2 传说任务《坠落之梦》"
   },
   {
     "id": "woodcraft",
@@ -27,7 +27,7 @@
     "durationMin": [30, 80],
     "yields": "none",
     "effects": { "energy": -0.08, "pad": { "p": 0.09, "d": 0.06 }, "drives": { "creative": -0.18 } },
-    "source": "原创活动，取材于角色故事中的玩具箱"
+    "source": "角色故事《玩具箱》"
   },
   {
     "id": "watch_bazaar",
@@ -93,26 +93,6 @@
     "durationMin": [45, 100],
     "yields": "sight",
     "effects": { "energy": -0.1, "pad": { "p": 0.11, "a": 0.02 }, "drives": { "curiosity": -0.14 } },
-    "source": "原创活动，取材于智慧主之章第二幕"
-  },
-  {
-    "id": "listen_rehearsal",
-    "label": "听排练的乐手各自数拍，找两种节奏碰在一起的那一拍",
-    "place": "须弥城·大巴扎",
-    "times": ["afternoon", "evening"],
-    "durationMin": [15, 35],
-    "yields": "sight",
-    "effects": { "energy": -0.03, "pad": { "p": 0.07 }, "drives": { "curiosity": -0.09 } },
-    "source": "原创活动"
-  },
-  {
-    "id": "compare_accounts",
-    "label": "把同一件事的两份记录摊开，看看写记录的人各自漏看了什么",
-    "place": "须弥城·智慧宫",
-    "times": ["morning", "afternoon"],
-    "durationMin": [20, 45],
-    "yields": "sight",
-    "effects": { "energy": -0.06, "pad": { "d": 0.04 }, "drives": { "curiosity": -0.12 } },
-    "source": "原创活动"
+    "source": "3.6 剧情"
   }
 ]

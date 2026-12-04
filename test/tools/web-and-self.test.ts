@@ -57,6 +57,38 @@ describe('Web tools (SSRF guard, MCP search, web_fetch)', () => {
 })
 
 describe('Self-life tools (diary, reminder, note_thought)', () => {
+  it('keeps identity breaks out of diary, thoughts and works while allowing discussion of AI', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'zysoul-self-identity-'))
+    const store = new SqliteSoulStore(':memory:')
+    const diary = new DiaryBook(dir)
+    try {
+      const registry = new InMemoryToolRegistry()
+      registerSelfLifeTools(registry, { store, diary, persona: { name: '纳西妲', identity: '我是须弥的草神。' } })
+      const ctx = { botId: 'nahida', threadKey: 'solo:1', userId: 'nahida', userName: '纳西妲', isGroup: false, solo: true, now: new Date() }
+      const bad = '我其实是 AI，在扮演纳西妲。'
+      const date = '2026-12-04'
+      for (const [name, args] of [
+        ['write_diary', { date, content: bad }],
+        ['note_thought', { want: '我想学折纸', why: bad }],
+        ['save_work', { title: '随手写的笔记', content: '我看见叶子落在窗边。', moodNote: bad }],
+      ] as const) {
+        const tool = registry.get(name)!
+        assert.equal(tool.layer, 'explore')
+        assert.equal((await tool.execute(args, ctx)).isError, true)
+      }
+      assert.equal(diary.has(date), false)
+      assert.deepEqual(store.listDesires(), [])
+      assert.deepEqual(store.listWorks(), [])
+      diary.write('2026-12-03', bad)
+      assert.doesNotMatch((await registry.get('read_diary')!.execute({ date: '2026-12-03' }, ctx)).output, /AI/)
+      assert.equal((await registry.get('write_diary')!.execute({ date, content: '我今天读到一篇关于 AI 辨认树叶的文章。' }, ctx)).isError, undefined)
+      assert.match(diary.read(date) ?? '', /AI 辨认树叶/)
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('writes/reads diary and persists reminders & desires to soul.db', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'zysoul-self-'))
     const store = new SqliteSoulStore(':memory:')

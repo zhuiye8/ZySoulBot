@@ -70,24 +70,44 @@ describe('OneBot11 routing & bubble splitting', () => {
   it('respects paragraph breaks, clears Markdown and keeps list items together', () => {
     const bubbles = splitReply('**今天**风不大。\n\n- 逛市集\n- 看花\n\n你要一起去吗？')
     assert.equal(bubbles.length, 3)
-    assert.equal(bubbles[0], '今天风不大。')
+    assert.equal(bubbles[0], '今天风不大')
     assert.equal(bubbles[1], '- 逛市集\n- 看花')
     assert.equal(bubbles[2], '你要一起去吗？')
   })
 
-  it('sends contiguous speech or a multiline work in one bubble with the original punctuation', () => {
+  it('separates a trailing question and keeps verses, lists and long text intact', () => {
     const question = '我不记得见过你。要说以前透过虚空也看过许多人的日子，可那算不上认识。你是怎么称呼的呀？'
     const verse = '风吹过树梢，\n窗边的灯亮了。\n\n光落在手心，\n是你留的小星星。'
-    const longThought = '还有一件事得慢慢讲。'.repeat(12)
-    for (const reply of [question, verse, longThought, '- 择一片叶子\n\n- 挑一朵花']) {
+    const longThought = '还有一件事得慢慢讲。'.repeat(70)
+    assert.deepEqual(splitReply(question), [
+      '我不记得见过你 要说以前透过虚空也看过许多人的日子，可那算不上认识', '你是怎么称呼的呀？',
+    ])
+    assert.deepEqual(splitReply('唔……你是怎么称呼的呀？'), ['唔……你是怎么称呼的呀？'])
+    for (const reply of [verse, longThought, '- 择一片叶子\n\n- 挑一朵花', '我想起两件事：\n\n1. 看花。\n2. 找叶子。']) {
       assert.deepEqual(splitReply(reply), [reply])
     }
   })
 
-  it('caps notifications and only applies a text length limit when requested', () => {
+  it('soft splits at sentence boundaries and caps notifications at four', () => {
     const paragraphs = '第一件事。\n\n第二件事。\n\n第三件事。'
-    assert.deepEqual(splitReply(paragraphs, { maxBubbles: 2 }), ['第一件事。', '第二件事。\n\n第三件事。'])
-    assert.deepEqual(splitReply('落叶。花开啦！', { maxChars: 4 }), ['落叶。', '花开啦！'])
+    assert.deepEqual(splitReply(paragraphs, { maxBubbles: 2 }), ['第一件事', '第二件事。\n\n第三件事。'])
+    assert.deepEqual(splitReply('落叶。花开啦！', { maxChars: 4 }), ['落叶', '花开啦！'])
+    assert.deepEqual(splitReply('这句很长也应该完整。花开啦！', { maxChars: 4 }), ['这句很长也应该完整。', '花开啦！'])
+    const sentence = `${'还要慢慢说'.repeat(10)}。`
+    assert.deepEqual(splitReply(sentence + sentence), [sentence.slice(0, -1), sentence.slice(0, -1)])
+    assert.equal(splitReply(paragraphs.repeat(3), { maxBubbles: 8 }).length, 4)
+  })
+
+  it('protects raw fenced code before Markdown cleanup and softens only short unquoted speech', () => {
+    const code = "    __name__ = 'seed'\r\n    # 注释。\r\n\r\n    print(__name__)"
+    const fenced = '```python\r\n' + code + '\r\n```'
+    assert.deepEqual(splitReply('**看这里**。\n\n' + fenced + '\n\n好啦。再等等……'), [
+      '看这里', code, '好啦 再等等……',
+    ])
+    assert.deepEqual(splitReply('代码如下：\n\n' + fenced), ['代码如下：\n\n' + code])
+    assert.deepEqual(splitReply('写着「别着急。再等等。」。\n\n好啊！慢慢来～'), [
+      '写着「别着急。再等等。」。', '好啊！慢慢来～',
+    ])
   })
 })
 

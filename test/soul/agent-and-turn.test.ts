@@ -4,8 +4,54 @@ import { fileURLToPath } from 'node:url'
 import { SqliteSoulStore } from '../../src/storage/sqlite-store.ts'
 import { loadPersonaPack } from '../../src/storage/persona-loader.ts'
 import { Soul } from '../../src/soul/index.ts'
-import { InMemoryToolRegistry, registerSelfExplorationTools } from '../../src/tools/registry.ts'
+import { runAgentLoop, completePrompt } from '../../src/soul/agent/loop.ts'
+import { BudgetDeferredError, checkAutonomousBudget } from '../../src/soul/governance/budget.ts'
+import { InMemoryToolRegistry, registerSelfExplorationTools, toolSpec } from '../../src/tools/registry.ts'
 import type { ChatModel, ChatRequest, ChatResponse } from '../../src/shared/ports.ts'
+
+it('checks budget before every complete call, including exhausted-loop wrap-up', async () => {
+  for (const maxSteps of [1, 2]) {
+    const store = new SqliteSoulStore(':memory:')
+    try {
+      const tools = new InMemoryToolRegistry()
+      let calls = 0
+      let executed = 0
+      const now = new Date()
+      const guard = () => checkAutonomousBudget(store, 100, now)
+      tools.register({
+        layer: 'explore', spec: toolSpec('inspect', '查一眼'),
+        async execute() { executed += 1; return { output: '看到了' } },
+      })
+      const model: ChatModel = {
+        id: 'test', model: 'test',
+        async complete() {
+          calls += 1
+          return {
+            content: '', toolCalls: [{ id: 'step', name: 'inspect', arguments: '{}' }], finishReason: 'tool_calls', model: 'test',
+            usage: { inputTokens: 90, outputTokens: 10, cachedTokens: 0, reasoningTokens: 0, totalTokens: 100 },
+          }
+        },
+      }
+      const result = await runAgentLoop({ store, tools, model }, {
+        traceId: 'budget', scene: 'solo', staticSystemPrompt: 'persona', history: [], dynamicFacts: '',
+        userText: '做点事', isGroup: false, toolLayers: ['explore'], reasoningEffort: 'low', maxSteps, budgetGuard: guard,
+        toolCtx: { botId: 'b', threadKey: 'solo', userId: 'b', userName: 'b', solo: true, isGroup: false, now },
+      })
+      assert.equal(result.stopReason, 'budget_deferred')
+      assert.equal(result.steps, 1)
+      assert.equal(calls, 1)
+      assert.equal(executed, 1)
+      await assert.rejects(completePrompt(model, store, {
+        scene: 'reflect', system: 'persona', user: '回顾', temperature: 0, budgetGuard: guard,
+      }), (err) => err instanceof BudgetDeferredError && err.budget.usedTokens === 100)
+      assert.equal(calls, 1)
+      await completePrompt(model, store, { scene: 'chat', system: 'persona', user: '聊聊', temperature: 0 })
+      assert.equal(calls, 2)
+    } finally {
+      store.close()
+    }
+  }
+})
 
 describe('Soul native Agent Loop, Prefix Cache invariant, and unified extraction', () => {
   it('loads Nahida PersonaPack + activities, runs native tool loop, folds raw tool output, and keeps static system byte-identical', async () => {

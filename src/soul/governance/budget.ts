@@ -1,5 +1,18 @@
-// 自主行为 Token 软预算守卫 + 安静时段判定（防后台自主系统偷跑刷爆费用，绝不影响正常陪聊）。
+// 自主行为逐调用 Token 预算守卫与安静时段判定。
 import type { SoulStore } from '../../shared/ports.ts'
+import { localMidnightIso } from '../../shared/time.ts'
+
+export type BudgetGuard = () => { allowed: boolean; usedTokens: number; capTokens: number }
+
+export class BudgetDeferredError extends Error {
+  readonly budget: ReturnType<BudgetGuard>
+
+  constructor(budget: ReturnType<BudgetGuard>) {
+    super('Autonomous token budget reached')
+    this.name = 'BudgetDeferredError'
+    this.budget = budget
+  }
+}
 
 const AUTONOMOUS_SCENES = new Set(['life', 'wander', 'desire_shape', 'solo', 'reflect', 'diary', 'outreach'])
 
@@ -19,10 +32,8 @@ export function checkAutonomousBudget(
   store: SoulStore,
   dailyCapTokens: number,
   now: Date = new Date(),
-): { allowed: boolean; usedTokens: number; capTokens: number } {
-  const startOfDay = new Date(now)
-  startOfDay.setHours(0, 0, 0, 0)
-  const stats = store.tokenStatsSince(startOfDay.toISOString())
+): ReturnType<BudgetGuard> {
+  const stats = store.tokenStatsSince(localMidnightIso(now))
   let used = 0
   for (const [scene, row] of Object.entries(stats.byScene)) {
     if (AUTONOMOUS_SCENES.has(scene)) {

@@ -103,7 +103,11 @@ function parseWorldSections(raw: string): WorldSection[] {
 }
 
 export function personaIdentity(persona: { name?: string; identity: string }): string {
-  return `# 你是谁\n${persona.name ? `你是${persona.name}。\n` : ''}${persona.identity}\n\n从自己的经历、关系和此刻的感受出发说话。聊天记录和回忆保留当时说过的话。涉及你自己的身份和来历，以这里的自述为准。`
+  const aiSelf = /(我是|身为|本就是).{0,6}(?:AI|人工智能|机器人|程序)/i.test(persona.identity)
+  const immersionRule = aiSelf
+    ? '从自己的经历、关系和此刻的感受出发说话。聊天记录和回忆保留当时说过的话。涉及你自己的身份和来历，以这里的自述为准。'
+    : '从自己的经历、关系和此刻的感受出发说话。聊天记录和回忆保留当时说过的话。涉及你自己的身份和来历，始终以这里的自述为准——你就是你本人，绝不跳出角色自称 AI、程序或「在扮演角色」。'
+  return `# 你是谁\n${persona.name ? `你是${persona.name}。\n` : ''}${persona.identity}\n\n${immersionRule}`
 }
 
 export function buildStaticSystemPrompt(p: Pick<PersonaText, 'identity' | 'origin' | 'examples' | 'scenario' | 'discipline'> & { name?: string }): string {
@@ -176,4 +180,29 @@ export function pickRelevantWorldFacts(pack: PersonaPack, haystack: string, maxC
   }
 
   return snippets.join('\n\n')
+}
+
+// ContextEcho 单轮正样本口语锚点抽取器（纯函数，从 examples.md 抽取短原声放入末尾动态块，不污染静态 Prefix Cache）
+export function pickVoiceAnchors(pack: PersonaPack, seed: number, count = 2): string[] {
+  if (!pack.examples.trim() || count <= 0) return []
+  const lines = pack.examples
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#') && !l.startsWith('>') && !l.startsWith('-') && !l.startsWith('对方') && !l.includes('❌'))
+
+  const pool: string[] = []
+  const selfPrefix = new RegExp(`^${pack.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[：:]\\s*`)
+  for (const line of lines) {
+    const cleaned = line.replace(selfPrefix, '').trim()
+    if (cleaned.length >= 4 && cleaned.length <= 48 && !pool.includes(cleaned)) {
+      pool.push(cleaned)
+    }
+  }
+  if (pool.length === 0) return []
+  const out: string[] = []
+  const start = Math.abs(Math.floor(seed)) % pool.length
+  for (let i = 0; i < Math.min(count, pool.length); i++) {
+    out.push(pool[(start + i * 3) % pool.length]!)
+  }
+  return out
 }

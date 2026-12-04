@@ -72,7 +72,7 @@ export function registerSelfExplorationTools(
   registry: InMemoryToolRegistry,
   deps: { store: SoulStore; persona: PersonaPack; memory?: MemoryEngine },
 ): void {
-  const memory = deps.memory ?? new MemoryEngine(deps.store)
+  const memory = deps.memory ?? new MemoryEngine(deps.store, () => deps.persona)
 
   registry.register({
     layer: 'explore',

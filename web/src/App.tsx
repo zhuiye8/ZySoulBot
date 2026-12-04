@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
 import { api, setCsrfToken } from './lib/api.ts'
 import type { BotSummary, OverviewResponse } from './lib/api.ts'
@@ -42,6 +42,7 @@ export function App() {
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [overviewLoading, setOverviewLoading] = useState(false)
   const [overviewError, setOverviewError] = useState('')
+  const overviewRequest = useRef(0)
 
   useEffect(() => {
     localStorage.setItem('zysoul_mode', mode)
@@ -106,18 +107,21 @@ export function App() {
   const activeView: ViewId = route.page === 'bot' ? route.view : 'home'
 
   const refreshOverview = async (id: string) => {
+    const request = ++overviewRequest.current
     setOverviewLoading(true)
     setOverviewError('')
     try {
       const [list, ov] = await Promise.all([api.bots(), api.overview(id)])
+      if (request !== overviewRequest.current) return
       setBots(list.bots)
       setOverview(ov)
     } catch (e) {
+      if (request !== overviewRequest.current) return
       const msg = (e as Error).message
       setOverviewError(msg)
       toast.error(msg)
     } finally {
-      setOverviewLoading(false)
+      if (request === overviewRequest.current) setOverviewLoading(false)
     }
   }
 
@@ -186,20 +190,22 @@ export function App() {
             <>
               {route.view === 'home' && (
                 <HomeView
+                  key={activeBotId}
                   botId={route.botId}
-                  data={overview}
+                  data={overview?.bot.id === activeBotId ? overview : null}
                   loading={overviewLoading}
                   error={overviewError}
                   onRetry={() => { void refreshOverview(route.botId) }}
                 />
               )}
               {TabView && (
-                <TabView botId={route.botId} initialTab={route.tab}
+                <TabView key={activeBotId} botId={route.botId} initialTab={route.tab}
                   onTabChange={(tab) => navigateTo({ ...route, tab }, true)}
                 />
               )}
               {route.view === 'usage' && (
                 <UsageView
+                  key={activeBotId}
                   botId={route.botId}
                   onWiped={() => { void refreshOverview(route.botId) }}
                 />

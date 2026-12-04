@@ -187,15 +187,14 @@ const ReadCredArgsSchema = z.object({
   name: z.string().min(1).max(40),
 })
 
-async function runShellCommand(
-  command: string,
+async function runCommand(
+  bin: string,
+  args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const isWin = process.platform === 'win32'
-  const bin = isWin ? 'powershell.exe' : '/bin/sh'
-  const args = isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command]
   const maxBytes = 256 * 1024
 
   return new Promise((resolveRun) => {
@@ -249,6 +248,43 @@ async function runShellCommand(
   })
 }
 
+function shellInvocation(command: string): { bin: string; args: string[] } {
+  return process.platform === 'win32'
+    ? { bin: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', command] }
+    : { bin: '/bin/sh', args: ['-c', command] }
+}
+
+function skillVerification(command: string, name: string, skillDir: string): { bin: string; args: string[] } | null {
+  const clean = command.trim()
+  const runtime = /^(node|python(?:3(?:\.\d+)?)?|bash|sh)(?:\.exe)?(?:\s+|$)/i.exec(clean)
+  if (!runtime) {
+    // 兼容 npm test 等无显式入口的命令。显式工作区路径须经下方入口校验。
+    if (/(?:^|[^\p{L}\p{N}_-])skills[\\/]|(?:^|[\s"'\\/])\.\.[\\/]|(?:^|[\s"'])(?:[A-Za-z]:)?[\\/]/u.test(clean)) return null
+    return shellInvocation(clean)
+  }
+
+  // 直接调用使用 argv，入口与参数都不会由 shell 重新展开。
+  const tail = clean.slice(runtime[0].length)
+  if (!/^(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&|;<>]+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&|;<>]+))*$/u.test(tail)) return null
+  const [entry, ...args] = Array.from(tail.matchAll(/"([^"]*)"|'([^']*)'|([^\s"']+)/gu), (m) => m[1] ?? m[2] ?? m[3]!)
+  if (!entry) return null
+  const bin = runtime[0].trim()
+  if ((runtime[1]!.toLowerCase() === 'node' && ['-e', '--eval'].includes(entry)) ||
+    (runtime[1]!.toLowerCase().startsWith('python') && entry === '-c')) {
+    return { bin, args: [entry, ...args] }
+  }
+  let relativeEntry = entry.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+  if (relativeEntry.startsWith('skills/')) {
+    const prefix = `skills/${name}/`
+    if (!relativeEntry.startsWith(prefix)) return null
+    relativeEntry = relativeEntry.slice(prefix.length)
+  }
+  if (!/^[\p{L}\p{N}_ .\/-]+$/u.test(relativeEntry) || relativeEntry.startsWith('/') || relativeEntry.split('/').includes('..')) return null
+  const script = safeResolveInWorkspace(skillDir, relativeEntry)
+  if (!script || !existsSync(script) || !lstatSync(script).isFile()) return null
+  return { bin, args: [`./${relativeEntry}`, ...args] }
+}
+
 export function registerWorkspaceTools(
   registry: InMemoryToolRegistry,
   deps: {
@@ -269,9 +305,9 @@ export function registerWorkspaceTools(
   mkdirSync(join(root, 'skills'), { recursive: true })
   const allowExec = deps.allowUnsafeLocalExec ?? true
   const injectCredPath = deps.injectCredentialsPath ?? allowExec
-  const executeInWorkspace = (command: string, cwd: string, timeoutMs: number) => {
+  const executeInWorkspace = (invocation: { bin: string; args: string[] }, cwd: string, timeoutMs: number) => {
     const extraEnv = injectCredPath ? { ZYSOUL_CREDENTIALS: resolve(deps.credentials.path) } : undefined
-    return runShellCommand(command, cwd, buildMinimalEnv(extraEnv), timeoutMs)
+    return runCommand(invocation.bin, invocation.args, cwd, buildMinimalEnv(extraEnv), timeoutMs)
   }
 
   const registerGuarded = (tool: RegisteredTool): void => {
@@ -381,7 +417,7 @@ export function registerWorkspaceTools(
       if (isDangerousCommand(command)) {
         return { output: '该命令命中系统安全护栏，已被拒绝执行。', isError: true }
       }
-      const res = await executeInWorkspace(command, root, timeoutSec * 1000)
+      const res = await executeInWorkspace(shellInvocation(command), root, timeoutSec * 1000)
       const safeOut = scrubSecrets(res.stdout.trim(), deps.credentials)
       const safeErr = scrubSecrets(res.stderr.trim(), deps.credentials)
       const combined = [
@@ -401,7 +437,7 @@ export function registerWorkspaceTools(
     spec: toolSpec('register_skill', '把工作区 skills/<name>/ 里做好的新技能自检并登记进能力台账（必须先写好 SKILL.md）。', {
       name: '技能名（小写字母、数字、短横线）',
       summary: '一句话说明这项本领能做什么',
-      verifyCommand: '可选自检命令（返回码 0 才算通过）',
+      verifyCommand: '可选自检命令，在 skills/<name>/ 目录下运行（返回码 0 才算通过）',
     }, ['name', 'summary']),
     async execute(args, ctx) {
       const { name, summary, verifyCommand } = RegisterSkillArgsSchema.parse(args)
@@ -420,7 +456,11 @@ export function registerWorkspaceTools(
         if (isDangerousCommand(verifyCommand)) {
           return { output: '自检命令命中安全护栏，已被拒绝。', isError: true }
         }
-        const check = await executeInWorkspace(verifyCommand, skillDir, 20_000)
+        const invocation = skillVerification(verifyCommand, name, skillDir)
+        if (!invocation) {
+          return { output: '自检入口须指向当前技能目录内的普通文件，不能跨技能、越界或使用符号链接。', isError: true }
+        }
+        const check = await executeInWorkspace(invocation, skillDir, 20_000)
         if (check.exitCode !== 0) {
           const safeMsg = scrubSecrets(check.stderr || check.stdout, deps.credentials)
           return {
@@ -440,6 +480,7 @@ export function registerWorkspaceTools(
       return {
         output: `技能「${name}」已自检通过并登记进能力台账，之后可以随时使用。`,
         foldSummary: `学会新技能：${name}`,
+        artifact: { kind: 'capability', id: name },
       }
     },
   })

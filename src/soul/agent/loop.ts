@@ -9,6 +9,7 @@ import type {
   SoulStore,
   StoredMessage,
   TokenUsage,
+  ToolArtifact,
   ToolLayer,
   ToolRegistry,
   ToolRunContext,
@@ -16,11 +17,12 @@ import type {
 
 import { recordUsage } from './model.ts'
 import type { PriceTable } from './model.ts'
+import type { BudgetGuard } from '../governance/budget.ts'
 
 export { completePrompt, DEFAULT_PRICE_TABLE, estimateCostCny } from './model.ts'
 export type { PriceTable } from './model.ts'
 
-export type LoopStopReason = 'completed' | 'exhausted' | 'failed' | 'cancelled'
+export type LoopStopReason = 'completed' | 'exhausted' | 'failed' | 'cancelled' | 'budget_deferred'
 
 export interface AgentLoopInput {
   traceId: string
@@ -41,11 +43,13 @@ export interface AgentLoopInput {
   maxToolOutputChars?: number
   toolCtx: ToolRunContext
   signal?: AbortSignal
+  budgetGuard?: BudgetGuard
 }
 
 export interface AgentLoopResult {
   reply: string
   toolSummaries: string[]
+  artifacts: ToolArtifact[]
   steps: number
   totalUsage: TokenUsage
   finishReason: string
@@ -128,6 +132,7 @@ export async function runAgentLoop(deps: {
     totalTokens: 0,
   }
   const toolSummaries: string[] = []
+  const artifacts: ToolArtifact[] = []
   const completedCalls = new Map<string, number>()
   let steps = 0
   let finalReply = ''
@@ -147,6 +152,10 @@ export async function runAgentLoop(deps: {
   while (steps < maxSteps) {
     if (input.signal?.aborted) {
       stopReason = 'cancelled'
+      break
+    }
+    if (input.budgetGuard?.().allowed === false) {
+      stopReason = 'budget_deferred'
       break
     }
     steps += 1
@@ -217,7 +226,10 @@ export async function runAgentLoop(deps: {
       try {
         const ordinal = (completedCalls.get(tc.name) ?? 0) + 1
         const out = await tool.execute(parsedArgs, { ...input.toolCtx, toolOrdinal: ordinal })
-        if (!out.isError) completedCalls.set(tc.name, ordinal)
+        if (!out.isError) {
+          completedCalls.set(tc.name, ordinal)
+          if (out.artifact) artifacts.push(out.artifact)
+        }
         const clipped = out.output.length > maxToolChars
           ? `${out.output.slice(0, maxToolChars)}\n…（已截断，原长 ${out.output.length} 字）`
           : out.output
@@ -252,7 +264,9 @@ export async function runAgentLoop(deps: {
   }
 
   // P1-LOOP-01：步数耗尽仍无文本收尾时，保留一次无工具受限收尾预算（保持 tools 数组不变以保前缀缓存）
-  if (stopReason === 'exhausted' && !finalReply && !input.signal?.aborted) {
+  const needsWrap = stopReason === 'exhausted' && !finalReply && !input.signal?.aborted
+  if (needsWrap && input.budgetGuard?.().allowed === false) stopReason = 'budget_deferred'
+  if (needsWrap && stopReason === 'exhausted') {
     try {
       const wrapRes = await deps.model.complete({
         messages: [
@@ -274,8 +288,9 @@ export async function runAgentLoop(deps: {
   }
 
   return {
-    reply: finalReply || (stopReason === 'cancelled' ? '' : knownOutcomes.join('\n')),
+    reply: stopReason === 'cancelled' || stopReason === 'budget_deferred' ? '' : finalReply || knownOutcomes.join('\n'),
     toolSummaries,
+    artifacts,
     steps,
     totalUsage,
     finishReason: lastFinish,

@@ -1,73 +1,100 @@
-// QQ 投递默认尊重作者的分段和标点，只有空行可能产生另一条消息。
+// QQ 投递保留结构化文本，对普通口语按完整句界分泡。
 export interface SplitOptions {
-  /** 可选的单段文字分条长度；常规聊天不会按字数切开。 */
+  /** 普通口语的软上限，单个完整句子可以超过这个长度。 */
   maxChars?: number
   maxBubbles?: number
 }
 
 const LONG_TEXT = 600
+const DEFAULT_MAX_CHARS = 80
 
 export function stripMarkdown(text: string): string {
   return text
-    .replace(/```[\s\S]*?```/g, (m) => m.replace(/```\w*\n?/g, '').replace(/```/g, ''))
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/\*([^*\n]+)\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
 }
 
-const isListLine = (line: string): boolean => /^\s*(?:[-*•]|\d+[.、)]|[一二三四五六七八九十]+[、.])\s+/.test(line)
+const isListLine = (line: string): boolean => /^\s*(?:[-*+•]\s+|\d+[.)]\s+|\d+[、）]|[一二三四五六七八九十]+[、.])/.test(line)
+const QUOTES = /["“”‘’「」『』《》]/
+const INTRO_TAIL = /[：:]$/
 
-function splitLong(unit: string, maxChars: number): string[] {
-  const sentences = unit.split(/(?<=[。！？!?~…])/u)
-  const out: string[] = []
-  let cur = ''
-  for (const s of sentences) {
-    if (cur && cur.length + s.length > maxChars) {
-      out.push(cur)
-      cur = ''
-    }
-    for (const character of s) {
-      if (cur && cur.length + character.length > maxChars) {
-        out.push(cur)
-        cur = ''
-      }
-      cur += character
-    }
+function softenBubbleTail(text: string, maxChars: number): string {
+  if (text.length > maxChars || text.includes('\n') || QUOTES.test(text)) return text
+  return text.replace(/(?<!。)。$/u, '').replace(/(?<!。)。(?!。)\s*/gu, ' ')
+}
+
+function splitSpeech(text: string, maxChars: number): string[] {
+  const sentences: string[] = []
+  let start = 0
+  for (const match of text.matchAll(/"[^"]*"|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|([。！？!?][。！？!?…～~]*|\.(?=\s|$))/gu)) {
+    if (!match[1]) continue
+    const end = match.index + match[0].length
+    sentences.push(text.slice(start, end))
+    start = end
   }
-  if (cur) out.push(cur)
-  return out
+  if (text.slice(start).trim()) sentences.push(text.slice(start))
+  const last = sentences.at(-1) ?? ''
+  const tailQuestion = sentences.length > 1 && /[？?][！!？?]*$/u.test(last)
+    ? sentences.pop()!.trim()
+    : ''
+  const bubbles: string[] = []
+  let current = ''
+  for (const sentence of sentences) {
+    if (current && (current + sentence).trim().length > maxChars) {
+      bubbles.push(current.trim())
+      current = ''
+    }
+    current += sentence
+  }
+  if (current.trim()) bubbles.push(current.trim())
+  if (tailQuestion) bubbles.push(tailQuestion)
+  return bubbles
 }
 
 export function splitReply(text: string, opts: SplitOptions = {}): string[] {
-  const maxChars = Math.max(1, Math.floor(opts.maxChars ?? Infinity))
-  const maxBubbles = Math.max(1, Math.floor(opts.maxBubbles ?? 4))
-  const clean = stripMarkdown(text).replace(/\r\n/g, '\n').trim()
+  const maxChars = Math.max(1, Math.floor(opts.maxChars ?? DEFAULT_MAX_CHARS))
+  const maxBubbles = Math.min(4, Math.max(1, Math.floor(opts.maxBubbles ?? 4)))
+  const code: string[] = []
+  let marker = '\uE000'
+  while (text.includes(marker)) marker += '\uE000'
+  const fenced = text.replace(/```([^\r\n`]*\r?\n)?([\s\S]*?)(?:```|$)/gu, (_, header: string | undefined, body: string) => {
+    const index = code.push(header ? body.replace(/\r?\n[ \t]*$/u, '') : body) - 1
+    return `${marker}${index}${marker}`
+  })
+  const restore = (value: string): string =>
+    value.replace(new RegExp(`${marker}(\\d+)${marker}`, 'g'), (_, index: string) => code[Number(index)]!)
+  const clean = stripMarkdown(fenced).replace(/\r\n/g, '\n').trim()
   if (!clean) return []
-  if (clean.length > LONG_TEXT || text.includes('```')) return [clean]
+  if (text.length > LONG_TEXT) return [restore(clean)]
 
-  const bubbles: string[] = []
-  let previousWasStructured = false
+  const blocks: Array<{ text: string; structured: boolean; code: boolean; intro: boolean }> = []
   for (const paragraph of clean.split(/\n(?:[ \t]*\n)+/)) {
-    // 多行诗节、歌词和列表的空行保留在同一条消息中。
-    const structured = paragraph.includes('\n') || isListLine(paragraph)
-    const previous = bubbles.at(-1)
-    if (previous && (/[：，,]$/.test(previous.trimEnd()) || (previousWasStructured && structured))) {
-      bubbles[bubbles.length - 1] += '\n\n' + paragraph
-    } else if (!structured && paragraph.length > maxChars) {
-      bubbles.push(...splitLong(paragraph, maxChars))
+    const hasCode = paragraph.includes(marker)
+    const structured = hasCode || paragraph.includes('\n') || isListLine(paragraph)
+    const intro = !hasCode && INTRO_TAIL.test(paragraph.trimEnd())
+    const previous = blocks.at(-1)
+    if (previous && (previous.intro || (previous.structured && structured && !previous.code && !hasCode))) {
+      previous.text += '\n\n' + paragraph
+      previous.structured = true
+      previous.code ||= hasCode
+      previous.intro = intro
     } else {
-      bubbles.push(paragraph)
+      blocks.push({ text: paragraph, structured, code: hasCode, intro })
     }
-    previousWasStructured = structured
   }
+
+  const bubbles = blocks.flatMap((block) => block.structured || block.intro
+    ? [{ text: restore(block.text), soften: false }]
+    : splitSpeech(block.text, maxChars).map((part) => ({ text: part, soften: true })))
 
   if (bubbles.length > maxBubbles) {
-    const tail = bubbles.splice(maxBubbles - 1).join('\n\n')
-    bubbles.push(tail)
+    const tail = bubbles.splice(maxBubbles - 1).map((bubble) => bubble.text).join('\n\n')
+    bubbles.push({ text: tail, soften: false })
   }
-  return bubbles
+  return bubbles.map((bubble) => bubble.soften ? softenBubbleTail(bubble.text, maxChars) : bubble.text).filter(Boolean)
 }

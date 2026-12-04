@@ -39,7 +39,7 @@ export const BotConfigSchema = z.object({
     credentialsPath: z.string().optional(),
   }).default({}),
   budget: z.object({
-    // 自主行为（生活/联想/造能力）每日输入+输出 token 软上限，超限自动休眠，不影响陪聊
+    // 自主行为每日 token 预算，达到上限后延期后续模型调用。
     dailyAutonomousTokens: z.number().int().positive().default(120_000),
     // 对话历史按块裁剪配置：满 maxHistoryMessages 裁掉 compactDropCount 条
     maxHistoryMessages: z.number().int().min(12).default(30),

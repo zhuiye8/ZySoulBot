@@ -200,6 +200,7 @@ export const desireRow = rowCodec<DesireRecord>('desires', {
   strength: real,
   thoughtCount: { ...integer, sql: 'INTEGER NOT NULL DEFAULT 1' },
   progressNote: nullableText,
+  deferredArtifacts: optionalJson,
   aboutUser: nullableText,
   parentId: nullableText,
   lastProgressAt: optionalText,

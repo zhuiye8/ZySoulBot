@@ -58,7 +58,7 @@ export class Soul {
     this.clock = opts.clock ?? systemClock
     this.priceTable = opts.priceTable
     this.body = new BodyEngine(opts.store, opts.traits, opts.baselinePad)
-    this.memory = new MemoryEngine(opts.store)
+    this.memory = new MemoryEngine(opts.store, () => this.persona)
     this.relations = new RelationEngine(opts.store, {
       defaultType: opts.relationDefaultType,
       identityCall: opts.identityCall,

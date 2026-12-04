@@ -5,6 +5,7 @@ import type { SoulStore } from '../shared/ports.ts'
 import { nowLocal, todayLocal } from '../shared/time.ts'
 import { DesireEngine } from '../soul/desire/engine.ts'
 import { trigramJaccard } from '../soul/memory/engine.ts'
+import { detectIdentityBreak, type IdentitySubject } from '../soul/persona/identity-guard.ts'
 import type { DiaryBook } from '../storage/diary.ts'
 import { toolSpec, type InMemoryToolRegistry } from './registry.ts'
 
@@ -37,9 +38,11 @@ const SaveWorkArgsSchema = z.object({
 
 export function registerSelfLifeTools(
   registry: InMemoryToolRegistry,
-  deps: { store: SoulStore; diary: DiaryBook; desires?: DesireEngine },
+  deps: { store: SoulStore; diary: DiaryBook; desires?: DesireEngine; persona?: IdentitySubject },
 ): void {
   const desires = deps.desires ?? new DesireEngine(deps.store)
+  const breaksIdentity = (text: string): boolean => Boolean(deps.persona && detectIdentityBreak(text, deps.persona))
+  const identityRefusal = { output: '这几句偏离了你自己的视角。换成自己的真实见闻和口吻再记吧。', isError: true }
   registry.register({
     layer: 'explore',
     spec: toolSpec('read_diary', '翻看自己写的日记（可指定日期 YYYY-MM-DD，不填则看最近 2 篇）。', {
@@ -50,11 +53,11 @@ export function registerSelfLifeTools(
       if (date) {
         const text = deps.diary.read(date)
         return {
-          output: text || `${date} 那天没有写日记。`,
+          output: text && !breaksIdentity(text) ? text : `${date} 那天没有可读的日记。`,
           foldSummary: `翻了 ${date} 的日记`,
         }
       }
-      const list = deps.diary.list(1)
+      const list = deps.diary.list(5).filter((entry) => !breaksIdentity(entry.content)).slice(0, 1)
       if (list.length === 0) return { output: '日记本还是空的。' }
       const rendered = list.map((d) => `### ${d.date}\n${d.content.slice(0, 700)}`).join('\n\n')
       return {
@@ -65,13 +68,14 @@ export function registerSelfLifeTools(
   })
 
   registry.register({
-    layer: 'create',
+    layer: 'explore',
     spec: toolSpec('write_diary', '把今天自己的感受和真实发生的事写进日记本（属于你自己的回忆）。', {
       content: '日记正文，用第一人称',
       date: '可选日期 YYYY-MM-DD，默认今天',
     }, ['content']),
     async execute(args, ctx) {
       const { content, date } = WriteDiaryArgsSchema.parse(args)
+      if (breaksIdentity(content)) return identityRefusal
       const targetDate = date ?? todayLocal(ctx.now)
       // v2.1 新颖度去重门禁：拦截与近 5 篇日记 3-gram Jaccard > 0.65 的模板化复读
       const recent = deps.diary.list(5).filter((d) => d.date !== targetDate)
@@ -128,6 +132,7 @@ export function registerSelfLifeTools(
     }, ['want', 'why']),
     async execute(args, ctx) {
       const { want, why, exitKind } = NoteThoughtArgsSchema.parse(args)
+      if (breaksIdentity(want) || breaksIdentity(why)) return identityRefusal
       // P2-DES-01：统一经 DesireEngine.seed 创建念头，享受去重合并、容量上限与 3-gram 门禁
       const seeded = desires.seed({
         source: ctx.solo ? 'diary' : 'chat',
@@ -137,6 +142,7 @@ export function registerSelfLifeTools(
         exitKind,
         strength: 0.55,
         aboutUser: ctx.solo ? null : ctx.userId,
+        persona: deps.persona,
         now: ctx.now,
       })
       if (!seeded) {
@@ -156,7 +162,7 @@ export function registerSelfLifeTools(
   })
 
   registry.register({
-    layer: 'create',
+    layer: 'explore',
     spec: toolSpec('save_work', '把自己写好的小诗、随笔、设计方案或手工笔记正式存进作品集。', {
       kind: { type: 'string', enum: ['poem', 'note'], description: '作品类型：poem（诗/词）或 note（笔记/设计）' },
       title: '作品标题',
@@ -165,6 +171,7 @@ export function registerSelfLifeTools(
     }, ['title', 'content']),
     async execute(args, ctx) {
       const { kind, title, content, moodNote } = SaveWorkArgsSchema.parse(args)
+      if ([title, content, moodNote ?? ''].some(breaksIdentity)) return identityRefusal
       const cleanTitle = title.trim()
       const cleanContent = content.trim()
       // 新颖度去重门禁：拦截同题/近似内容重复落库（如同一天写两篇几乎一样的刨木头笔记）
@@ -191,6 +198,7 @@ export function registerSelfLifeTools(
       return {
         output: `作品《${cleanTitle}》已经收进作品集里了（id=${id}）。`,
         foldSummary: `存下作品《${cleanTitle}》`,
+        artifact: { kind: 'work', id },
       }
     },
   })

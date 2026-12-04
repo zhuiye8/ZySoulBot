@@ -8,6 +8,7 @@ import type {
 } from '../../shared/ports.ts'
 import { nowLocal } from '../../shared/time.ts'
 import { NEGATIVE_AFFECT_KINDS } from '../body/engine.ts'
+import { detectIdentityBreak, type IdentitySubject } from '../persona/identity-guard.ts'
 
 export const TIER_HALFLIFE_H: Record<RetentionTier, number> = {
   fleeting: 6,
@@ -141,6 +142,12 @@ interface VisibleMemory {
   visibility: 'full' | 'vague'
 }
 
+function withPrivateOwner(item: MemoryItem): MemoryItem | null {
+  if (item.source !== 'private' || item.about.length) return item
+  const owner = item.threadKey?.match(/^qq:private:(.+)$/)?.[1]
+  return owner ? { ...item, about: [owner] } : null
+}
+
 function selectVisible(
   items: MemoryItem[],
   audience: Audience,
@@ -167,9 +174,16 @@ const FACTUAL_QUERY_RE = /(几号|几点|哪天|地址|电话|密码|链接|网�
 
 export class MemoryEngine {
   private store: SoulStore
+  private readonly getPersona?: () => IdentitySubject
 
-  constructor(store: SoulStore) {
+  constructor(store: SoulStore, getPersona?: () => IdentitySubject) {
     this.store = store
+    this.getPersona = getPersona
+  }
+
+  private readable(item: MemoryItem, persona: IdentitySubject | undefined): MemoryItem | null {
+    if (item.provenance === 'L2_internal' && detectIdentityBreak(item.text, persona)) return null
+    return withPrivateOwner(item)
   }
 
   remember(
@@ -215,15 +229,14 @@ export class MemoryEngine {
     const negativeMood = !isFactual && (Boolean(ctx.isStrained) || (ctx.valence !== undefined && ctx.valence < -0.15))
 
     const pool = new Map<string, MemoryItem>()
-    for (const item of [
+    const persona = this.getPersona?.()
+    for (const candidate of [
       ...this.store.searchMemories(ctx.query, 16),
       ...this.store.memoriesAbout(ctx.listener, 12),
       ...this.store.recentMemories(20),
     ]) {
-      if (item.source === 'private' && !item.about.length) {
-        const owner = item.threadKey?.match(/^qq:private:(.+)$/)?.[1]
-        if (owner) pool.set(item.id, { ...item, about: [owner] })
-      } else pool.set(item.id, item)
+      const item = this.readable(candidate, persona)
+      if (item) pool.set(item.id, item)
     }
 
     // 同名不能用来确认第三人的身份。QQ 的 @账号 可直接定位，否则只认候选中唯一的称呼。
@@ -294,8 +307,10 @@ export class MemoryEngine {
     nameOf?: (userId: string) => string
   }): VisibleMemory[] {
     const limit = ctx.limit ?? 8
+    const persona = this.getPersona?.()
     const rawHits = this.store.searchMemories(ctx.query, Math.max(limit * 3, 18))
-    return selectVisible(rawHits, ctx, limit, ctx.nameOf ?? ((userId) => userId), ctx.solo)
+    const hits = rawHits.map((item) => this.readable(item, persona)).filter((item) => item !== null)
+    return selectVisible(hits, ctx, limit, ctx.nameOf ?? ((userId) => userId), ctx.solo)
   }
 
   // 捞取与某人的共同故事（关系紧绷期暂时压低温情共同故事数量，且经过统一隐私披露过滤）

@@ -135,7 +135,7 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
       priceTable,
     })
     registerSelfExplorationTools(tools, soul)
-    registerSelfLifeTools(tools, { store, diary })
+    registerSelfLifeTools(tools, { store, diary, desires: soul.desires, get persona() { return soul.persona } })
     registerWorkspaceTools(tools, {
       workspaceDir: join(botDir, 'workspace'),
       store,
@@ -180,6 +180,7 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
       store,
       relations: soul.relations,
       body: soul.body,
+      get persona() { return soul.persona },
       getTransport: () => transport,
       tts,
       singing,

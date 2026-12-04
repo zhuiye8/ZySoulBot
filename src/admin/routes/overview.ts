@@ -1,6 +1,6 @@
 // 概览、身心、Token 账本与 Trace 路由
 import { Hono } from 'hono'
-import { systemClock, todayLocal } from '../../shared/time.ts'
+import { localMidnightIso, systemClock } from '../../shared/time.ts'
 import { checkAutonomousBudget } from '../../soul/governance/budget.ts'
 import { botRoutes, type AdminContext } from '../context.ts'
 
@@ -34,8 +34,7 @@ export function registerOverviewRoutes(app: Hono, ctx: AdminContext): void {
 
   route('GET', '/api/bots/:id/overview', (c, bot) => {
     const now = clock.now()
-    const today = todayLocal(now)
-    const todayIso = `${today}T00:00:00.000Z`
+    const todayIso = localMidnightIso(now)
     const body = bot.soul.body.state(now)
     const tokensToday = bot.soul.store.tokenStatsSince(todayIso)
     const cacheHitRate = tokensToday.totalInput > 0
@@ -95,7 +94,7 @@ export function registerOverviewRoutes(app: Hono, ctx: AdminContext): void {
 
   route('GET', '/api/bots/:id/tokens', (c, bot) => {
     const now = clock.now()
-    const todayIso = `${todayLocal(now)}T00:00:00.000Z`
+    const todayIso = localMidnightIso(now)
     const weekIso = new Date(now.getTime() - 7 * 86_400_000).toISOString()
     const today = bot.soul.store.tokenStatsSince(todayIso)
     const week = bot.soul.store.tokenStatsSince(weekIso)

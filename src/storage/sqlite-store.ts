@@ -94,6 +94,7 @@ CREATE INDEX IF NOT EXISTS idx_tokens_created ON token_ledger(created_at);
 
 ${traceRow.createTable}
 CREATE INDEX IF NOT EXISTS idx_traces_created ON traces(id DESC);
+CREATE INDEX IF NOT EXISTS idx_traces_event ON traces(event, id DESC);
 `
 
 function rowToMemory(row: Record<string, unknown>): MemoryItem {
@@ -121,7 +122,7 @@ export class SqliteSoulStore implements SoulStore {
       relations: relationRow.additions('tensions', 'disengagement'),
       memories: memoryRow.additions('provenance', 'validFrom', 'validUntil', 'supersededBy'),
       body_state: bodyRow.additions('l2MoodDay', 'l2MoodDelta'),
-      desires: desireRow.additions('lastProgressAt', 'approvedPlanVersion', 'rejectedUntil'),
+      desires: desireRow.additions('lastProgressAt', 'approvedPlanVersion', 'rejectedUntil', 'deferredArtifacts'),
       works: workRow.additions('deliveryThreadKey'),
     }
     for (const [table, columns] of Object.entries(additions)) {
@@ -606,8 +607,10 @@ export class SqliteSoulStore implements SoulStore {
     this.insert('traces', traceRow.writeNew({ ...entry, createdAt: entry.createdAt ?? new Date().toISOString() }))
   }
 
-  recentTraces(limit: number): TraceEntry[] {
-    const rows = this.db.prepare('SELECT * FROM traces ORDER BY id DESC LIMIT ?').all(limit)
+  recentTraces(limit: number, event?: string): TraceEntry[] {
+    const rows = event === undefined
+      ? this.db.prepare('SELECT * FROM traces ORDER BY id DESC LIMIT ?').all(limit)
+      : this.db.prepare('SELECT * FROM traces WHERE event = ? ORDER BY id DESC LIMIT ?').all(event, limit)
     return rows.map(traceRow.read)
   }
 

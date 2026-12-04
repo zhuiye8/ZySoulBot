@@ -221,7 +221,7 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
         },
       }
       const w1 = await desires.mindWander({ model: wanderModel, persona, body, random: () => 0 }, { traceId: 'w1', now: t0 })
-      assert.equal(w1.kind, 'feeling')
+      assert.equal(w1?.kind, 'feeling')
       assert.doesNotMatch(seenUserPrompt, /窗台上的小种子/, 'internal life emotion cause must not feed back into mindWander')
 
       // 1 小时后同一记忆仍在 24h 冷却内，不再重复抽中制造回声室
@@ -229,7 +229,7 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
         { model: wanderModel, persona, body, random: () => 0 },
         { traceId: 'w2', now: new Date(t0.getTime() + 3_600_000) },
       )
-      assert.equal(w2.kind, 'none')
+      assert.equal(w2?.kind, 'none')
     } finally {
       store.close()
     }
@@ -412,9 +412,9 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
     }
   })
 
-  it('5. preserves punctuation in casual QQ replies and supports save_work tool', async () => {
+  it('5. softens casual QQ bubbles, preserves quoted text, and supports save_work', async () => {
     const bubbles = splitReply('在净善宫。我自己的房间。\n\n你呢，追夜现在在哪儿？')
-    assert.deepEqual(bubbles, ['在净善宫。我自己的房间。', '你呢，追夜现在在哪儿？'])
+    assert.deepEqual(bubbles, ['在净善宫 我自己的房间', '你呢，追夜现在在哪儿？'])
 
     // 引号内与列表保持原样
     const quoted = splitReply('书上写「见过」。\n\n- 第一步\n- 第二步')

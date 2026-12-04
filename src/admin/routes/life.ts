@@ -30,7 +30,11 @@ export function registerLifeRoutes(app: Hono, ctx: AdminContext): void {
         desire.progressNote = '后台轻推了一下这个念头'
       } else if (op === 'abandon') {
         desire.stage = 'abandoned'
+        desire.blocker = null
+        desire.deferredArtifacts = undefined
         desire.progressNote = '在后台收起了这个念头'
+        const pending = bot.soul.approvals.pending(now)
+        if (pending?.targetId === did) bot.soul.approvals.resolve(pending, 'rejected', now)
       } else {
         desire.stage = 'active'
         desire.blocker = null

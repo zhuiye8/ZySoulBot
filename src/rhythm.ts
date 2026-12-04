@@ -13,10 +13,12 @@ import type { Clock } from './shared/time.ts'
 import type { DiaryBook } from './storage/diary.ts'
 import type { Soul } from './soul/index.ts'
 import type { CredentialStore } from './soul/governance/credentials.ts'
-import { checkAutonomousBudget, inQuietHours } from './soul/governance/budget.ts'
+import { BudgetDeferredError, checkAutonomousBudget, inQuietHours, type BudgetGuard } from './soul/governance/budget.ts'
 import { checkBuildScope } from './soul/desire/engine.ts'
+import { detectIdentityBreak } from './soul/persona/identity-guard.ts'
 import {
   activitiesForSlot,
+  canContactProactively,
   collectSocialMotives,
   composeActivityThinking,
   composeOutreach,
@@ -56,6 +58,19 @@ export interface RhythmOptions {
 }
 
 const MAX_SONG_BYTES = 25 * 1024 * 1024
+const DESIRE_SOLO_COOLDOWN_MS = 60 * 60_000
+const DESIRE_SOLO_STARTED = 'desire_solo_started'
+
+function isDesireSoloCoolingDown(soul: Soul, now: Date): boolean {
+  const last = soul.store.recentTraces(1, DESIRE_SOLO_STARTED)[0]?.createdAt
+  return last !== undefined && now.getTime() - Date.parse(last) < DESIRE_SOLO_COOLDOWN_MS
+}
+
+function proactiveAdminOf(config: BotConfig): string {
+  const { admins } = config.access
+  const { allowlist } = config.proactivity
+  return admins.length ? (admins.find((id) => canContactProactively(id, allowlist)) ?? '') : (allowlist[0] ?? '')
+}
 
 function songThread(work: WorkRecord): string | undefined {
   if (!work.forUser) return undefined
@@ -112,6 +127,12 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
   const desireCooldownUntil = new Map<string, number>()
   const desireExhaustedCount = new Map<string, number>()
 
+  const guardFor = (bot: RhythmBot, traceId: string): BudgetGuard => () => {
+    const budget = checkAutonomousBudget(bot.soul.store, bot.config.budget.dailyAutonomousTokens, clock.now())
+    if (!budget.allowed) bot.soul.store.logTrace({ traceId, event: 'autonomous_budget_reached', level: 'info', data: budget })
+    return budget
+  }
+
   const reportError = (bot: RhythmBot | null, phase: string, err: unknown): void => {
     const msg = err instanceof Error ? err.message : String(err)
     if (bot) {
@@ -136,13 +157,15 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     return { messageType: 'private', userId }
   }
 
-  const sendPrivate = async (bot: RhythmBot, userId: string, text: string): Promise<void> => {
-    if (!bot.transport || !text.trim()) return
+  const sendPrivate = async (bot: RhythmBot, userId: string, text: string): Promise<boolean> => {
+    if (!bot.transport || !text.trim() || !canContactProactively(userId, bot.config.proactivity.allowlist)) return false
     await bot.transport.send({ messageType: 'private', userId }, { type: 'text', text })
+    return true
   }
 
   const rememberExperience = (soul: Soul, now: Date, experience: Pick<MemoryItem, 'text' | 'affect'> &
     Partial<Pick<MemoryItem, 'about' | 'tier' | 'provenance'>>): void => {
+    if (detectIdentityBreak(experience.text, soul.persona)) return
     soul.memory.remember({
       kind: 'experience',
       about: [],
@@ -173,13 +196,18 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     })
   }
 
-  const composeNotice = (bot: RhythmBot, model: ChatModel, traceId: string, now: Date, userId: string, purpose: string) => {
+  const composeNotice = (
+    bot: RhythmBot, model: ChatModel, traceId: string, now: Date, userId: string, purpose: string,
+    budgetGuard: BudgetGuard, groupId?: string,
+  ) => {
     const { soul } = bot
     return composeOutreach(
-      { model, store: soul.store, persona: soul.persona, priceTable: opts.priceTable },
+      { model, store: soul.store, persona: soul.persona, priceTable: opts.priceTable, budgetGuard },
       {
         traceId, purpose, now,
-        relationFacts: soul.relations.renderRelationFacts({ userId, now, sharedStories: soul.memory.sharedStories(userId, 2) }),
+        relationFacts: soul.relations.renderRelationFacts({
+          userId, now, sharedStories: soul.memory.sharedStories(userId, 2, { isGroup: Boolean(groupId) }),
+        }),
         memoryFacts: '',
         bodyFacts: soul.body.renderBodyFacts(now),
       },
@@ -194,13 +222,14 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       : `\n\n（系统提示：后台「凭证」页填「${label}」，填好她就能接着做）`
   }
 
-  const pursueDesire = async (bot: RhythmBot, desire: DesireRecord, now: Date, traceId: string): Promise<void> => {
+  const pursueDesire = async (bot: RhythmBot, desire: DesireRecord, now: Date, traceId: string, budgetGuard: BudgetGuard): Promise<void> => {
     const { soul, config } = bot
-    const admin = config.access.admins[0] ?? config.proactivity.allowlist[0] ?? ''
+    const admin = proactiveAdminOf(config)
+    const building = desire.exitKind === 'build_skill'
 
     // 若是造技能：先过代码硬安全门（注意：缺凭证允许进入；已获单次人工批准则放行；拒绝冷却期直接跳过）
     let needsCredentialHint = false
-    if (desire.exitKind === 'build_skill') {
+    if (building) {
       const scope = checkBuildScope(desire, { autonomyEnabled: config.proactivity.autonomyBuildEnabled, now })
       if (!scope.allowed) {
         if (scope.hardBlocked) {
@@ -219,6 +248,8 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       needsCredentialHint = scope.requiresCredential
     }
 
+    if (!budgetGuard().allowed) return
+    soul.store.logTrace({ traceId, event: DESIRE_SOLO_STARTED, level: 'info', data: { desireId: desire.id }, createdAt: now.toISOString() })
     const prevLastProgressAt = desire.lastProgressAt
     desire.stage = 'in_progress'
     desire.updatedAt = nowLocal(now)
@@ -229,16 +260,22 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     const specNote = desire.spec
       ? `\n工程参考：${JSON.stringify(desire.spec)}`
       : ''
-    const prevNote = desire.progressNote
+    const prevNote = desire.progressNote && !detectIdentityBreak(desire.progressNote, soul.persona)
       ? `\n上次推进进度：${desire.progressNote}\n请直接基于已有进度续做或收尾，不要从头重复读取已经看过的文件。`
       : ''
     const credNote = needsCredentialHint
       ? '\n这件事需要外部服务密钥：先调研该服务所需字段，调用 request_credential 登记，登记完就暂停等他填好，不要硬猜密钥。'
       : ''
+    const actionHint = building
+      ? '查资料、写脚本并用 register_skill 自检登记。'
+      : '查资料、亲自试一试，或把写好的作品用 save_work 收进作品集、把感想写进日记。'
+    const deferredNote = desire.deferredArtifacts?.length
+      ? '\n上次已经登记了部分产物，先说清结果和剩下的事，避免重复提交。'
+      : ''
     const prompt = `（这是你自己心里冒出来想做的事，没人要求你）
 你想做：${desire.want}
-起因：${desire.why}${specNote}${prevNote}${credNote}
-请直接用你的工具推进这件事：查资料、写脚本并调 register_skill 自检，或者把诗/笔记/设计方案用 save_work 存进作品集、把感想写进日记。做完用你自己的话简短总结结果；如果卡在缺凭证或没做成，如实说清楚。`
+起因：${desire.why}${specNote}${prevNote}${credNote}${deferredNote}
+请直接用你的工具推进这件事：${actionHint}做完用你自己的话简短总结结果；如果卡在缺凭证或没做成，如实说清楚。`
 
     try {
       const out = await soul.handleTurn({
@@ -248,13 +285,15 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         userName: admin ? soul.relations.nameOf(admin) : soul.persona.name,
         text: prompt,
         toolLayers: ['explore', 'express', 'create'],
-        reasoningEffort: desire.exitKind === 'build_skill' ? 'high' : 'low',
-        maxSteps: desire.exitKind === 'build_skill' ? 14 : desire.exitKind === 'create_work' ? 10 : 6,
+        allowedLayers: building ? ['explore', 'express', 'create'] : ['explore', 'express'],
+        reasoningEffort: building ? 'high' : 'low',
+        maxSteps: building ? 8 : desire.exitKind === 'create_work' ? 5 : 3,
+        budgetGuard,
       })
 
       // P1-STATE-04：跨 await 回写前重新读取最新状态，若期间已被管理员放弃/变更则绝不覆盖为 fulfilled
       const latest = soul.store.getDesire(desire.id)
-      if (!latest || latest.stage === 'abandoned' || latest.stage === 'faded') {
+      if (!latest || latest.stage !== 'in_progress') {
         soul.store.logTrace({ traceId, event: 'desire_cancelled_in_flight', level: 'info', data: { desireId: desire.id, stage: latest?.stage ?? 'missing' } })
         return
       }
@@ -269,29 +308,48 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         return
       }
 
+      const artifacts = [...(latest.deferredArtifacts ?? []), ...out.artifacts]
+      if (out.stopReason === 'budget_deferred') {
+        if (artifacts.length) latest.deferredArtifacts = [...new Map(artifacts.map((a) => [`${a.kind}:${a.id}`, a])).values()]
+        latest.stage = 'active'
+        latest.updatedAt = nowLocal(now)
+        soul.desires.save(latest)
+        return
+      }
+      const producedArtifact = building
+        ? artifacts.some((a) => a.kind === 'capability' && soul.store.listCapabilities().some((cap) => cap.name === a.id && cap.status === 'active'))
+        : desire.exitKind !== 'create_work' || artifacts.some((a) => {
+          if (a.kind !== 'work') return false
+          const status = soul.store.getWork(a.id)?.status
+          return status === 'ready' || status === 'ready_undelivered' || status === 'generating'
+        })
+      const incomplete = out.stopReason !== 'completed' ? out.stopReason : producedArtifact ? null : 'missing_artifact'
+
       // P1-LOOP-01：步数耗尽/失败/取消绝不误判 fulfilled；不刷新 lastProgressAt，加入 4h 冷却，连续 3 次未收口则自然淡去防烧预算
-      if (out.stopReason !== 'completed') {
+      if (incomplete) {
         const exhausted = (desireExhaustedCount.get(latest.id) ?? 0) + 1
         desireCooldownUntil.set(latest.id, now.getTime() + 4 * 3_600_000)
         if (exhausted >= 3) {
           latest.stage = 'faded'
+          latest.deferredArtifacts = undefined
           latest.progressNote = `连续 ${exhausted} 轮未完全收口，先放一放：${(out.reply || out.toolSummaries.join('；') || '稍后再说').slice(0, 120)}`
           desireExhaustedCount.delete(latest.id)
         } else {
           latest.stage = 'active'
-          latest.progressNote = `本轮未完全收口（${out.stopReason}，第 ${exhausted} 次）：${(out.reply || out.toolSummaries.join('；') || '稍后继续').slice(0, 140)}`
+          latest.progressNote = `本轮未完全收口（${incomplete}，第 ${exhausted} 次）：${(out.reply || out.toolSummaries.join('；') || '稍后继续').slice(0, 140)}`
           desireExhaustedCount.set(latest.id, exhausted)
         }
         latest.lastProgressAt = prevLastProgressAt
         latest.updatedAt = nowLocal(now)
         soul.store.upsertDesire(latest)
-        soul.store.logTrace({ traceId, event: 'desire_incomplete', level: 'warn', data: { desireId: latest.id, stopReason: out.stopReason, steps: out.steps, exhausted } })
+        soul.store.logTrace({ traceId, event: 'desire_incomplete', level: 'warn', data: { desireId: latest.id, stopReason: incomplete, steps: out.steps, exhausted } })
         return
       }
 
       desireExhaustedCount.delete(latest.id)
       desireCooldownUntil.delete(latest.id)
       latest.stage = 'fulfilled'
+      latest.deferredArtifacts = undefined
       latest.approvedPlanVersion = undefined
       latest.progressNote = (out.reply || out.toolSummaries.join('；') || '完成了').slice(0, 180)
       soul.desires.saveProgress(latest, nowLocal(now))
@@ -322,7 +380,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     } catch (e) {
       // 真实受挫：同样检查期间是否已被管理员放弃
       const latest = soul.store.getDesire(desire.id)
-      if (latest && latest.stage !== 'abandoned' && latest.stage !== 'faded') {
+      if (latest?.stage === 'in_progress') {
         latest.stage = 'active'
         latest.progressNote = `刚才试了一下没顺：${(e as Error).message.slice(0, 120)}`
         soul.desires.saveProgress(latest, nowLocal(now))
@@ -346,6 +404,8 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     const traceId = `tick_${randomUUID().slice(0, 8)}`
     const model = soul.auxModel ?? soul.chatModel
     const priceTable = opts.priceTable
+    const budgetGuard = guardFor(bot, traceId)
+    const lifeDeps = { model, store: soul.store, persona: soul.persona, priceTable, budgetGuard }
 
     // 1) 身心墙钟演化（0 token）
     soul.body.tick(now)
@@ -414,20 +474,16 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     if (startedAt > 0 && now.getTime() - startedAt < startupGraceMs) return
     if (inQuietHours(now, config.proactivity.quietHours)) return
 
-    const budget = checkAutonomousBudget(soul.store, config.budget.dailyAutonomousTokens, now)
-    if (!budget.allowed) {
-      soul.store.logTrace({ traceId, event: 'autonomous_budget_reached', level: 'info', data: budget })
-      return
-    }
+    if (!budgetGuard().allowed) return
 
     // 6) 把新萌芽的 seed 欲望单步成型（合并了旧版 transmute + capability-plan）
     await soul.desires.shapeSeeds(
-      { model, readyCredentials: credentials.readyLabels(), priceTable },
-      { traceId, now },
+      { model, readyCredentials: credentials.readyLabels(), priceTable, persona: soul.persona },
+      { traceId, now, budgetGuard },
     )
 
     const allowlist = config.proactivity.allowlist
-    const admin = config.access.admins[0] ?? allowlist[0] ?? ''
+    const admin = proactiveAdminOf(config)
 
     // P0-RUN-01：先发通知再更新凭证或审批状态，发送异常留给下次 tick 重试。
     const askAdmin = async (request: {
@@ -437,11 +493,12 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       data: Record<string, string>
       onSent: () => void
     }): Promise<boolean> => {
-      const text = await composeNotice(bot, model, traceId, now, admin, request.purpose)
+      if (!bot.transport || !canContactProactively(admin, allowlist)) return false
+      const text = await composeNotice(bot, model, traceId, now, admin, request.purpose, budgetGuard)
       if (!text) return false
       const content = text + (request.footer?.() ?? '')
       try {
-        await sendPrivate(bot, admin, content)
+        if (!await sendPrivate(bot, admin, content)) return false
       } catch (error) {
         reportError(bot, `${request.kind}_ask_send`, error)
         return true
@@ -477,30 +534,33 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       }
     }
 
-    // 9) 概率日记（P1-CACHE-01：发送冻结的完整 toolLayers 保前缀缓存，用 allowedLayers 在执行期屏蔽 express）& 每日晚间反思
+    // 9) 概率日记与每日晚间反思
     const today = todayLocal(now)
     if (!diary.has(today) && shouldConsiderDiary(now, random)) {
-      const todaysMemories = soul.store.recentMemories(30).filter((m) => m.createdAt.startsWith(today))
+      const todaysMemories = soul.store.recentMemories(30)
+        .filter((m) => m.createdAt.startsWith(today) && !detectIdentityBreak(m.text, soul.persona))
       const material = todaysMemories.length
         ? todaysMemories.map((m) => `- ${m.text}`).join('\n')
         : '（今天很安静，没什么特别记下的事）'
-      await soul.handleTurn({
+      const out = await soul.handleTurn({
         mode: 'solo',
         threadKey: `solo:diary:${today}`,
         userId: config.id,
         userName: soul.persona.name,
         text: `（今天快过去了。下面是今天记下的一些事：\n${material}\n\n你手边有 write_diary 工具，想写就用自己的口吻写几句今天；今天不想写也没关系。）`,
         toolLayers: ['explore', 'express', 'create'],
-        allowedLayers: ['explore', 'create'],
+        allowedLayers: ['explore'],
         reasoningEffort: 'low',
         maxSteps: 3,
+        budgetGuard,
       })
+      if (out.stopReason === 'budget_deferred') return
       soul.store.logTrace({ traceId, event: 'diary_considered', level: 'info', data: { today, wrote: diary.has(today) } })
     }
 
     if (now.getHours() >= 21 && reflectedOnDay.get(config.id) !== today) {
+      await reflectOnToday(lifeDeps, { traceId, now })
       reflectedOnDay.set(config.id, today)
-      await reflectOnToday({ model, store: soul.store, persona: soul.persona, priceTable }, { traceId, now })
     }
 
     // 10) 空闲自发联想（Mind Wandering）：无活动且有精力时低概率触发，让旧记忆自然浮现
@@ -508,16 +568,18 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     if (!bodyState.activity && bodyState.energy >= 0.35 && random() < wanderProb) {
       await soul.desires.mindWander(
         { model, persona: soul.persona, body: soul.body, priceTable, random },
-        { traceId, now },
+        { traceId, now, budgetGuard },
       )
     }
 
     // 11) 唯一生活决策点：收集动机 → 状态连续骰子 → 一次抉择（什么都不做 / 活动 / 说话 / 推进念头）
     const activeDesires = soul.store.listDesires(['active'])
+      .filter((d) => !detectIdentityBreak(d.want, soul.persona) && !detectIdentityBreak(d.why, soul.persona))
     const socialDesires = activeDesires.filter((d) => d.exitKind === 'social')
-    const actionableDesires = activeDesires.filter(
+    const readyDesires = activeDesires.filter(
       (d) => d.exitKind !== 'social' && (desireCooldownUntil.get(d.id) ?? 0) <= now.getTime(),
     )
+    const actionableDesires = readyDesires.length && isDesireSoloCoolingDown(soul, now) ? [] : readyDesires
 
     const people = allowlist.map((uid) => {
       const lastIso = soul.store.lastUserContactAt(uid)
@@ -545,8 +607,8 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         tensions: rel.tensions,
       }
     })
-    const duePromises = soul.store.dueSchedules(now.toISOString(), 'promise').filter((p) => allowlist.includes(p.userId))
-    const motives = collectSocialMotives({ now, promises: duePromises, people, socialDesires })
+    const duePromises = soul.store.dueSchedules(now.toISOString(), 'promise')
+    const motives = collectSocialMotives({ now, promises: duePromises, people, socialDesires, allowlist })
 
     const roll = lifeRoll({
       state: bodyState,
@@ -566,7 +628,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       minutes: pickActivityDuration(def, bodyState, random),
     }))
     const choice = await decideLifeAction(
-      { model, store: soul.store, persona: soul.persona, priceTable },
+      lifeDeps,
       {
         traceId,
         now,
@@ -580,21 +642,20 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     soul.store.logTrace({ traceId, event: 'life_choice', level: 'info', data: { choice } })
     if (choice.kind === 'nothing' || choice.kind === 'stay') return
 
-    // 若她决定离开手上正在做的事 → 先收尾旧活动（保留身心反馈）
-    if (bodyState.activity) {
-      soul.body.completeActivityIfDue(now, true)
+    const startAction = () => {
+      if (bodyState.activity) soul.body.completeActivityIfDue(now, true)
+      lastActMs.set(config.id, now.getTime())
     }
-
-    lastActMs.set(config.id, now.getTime())
 
     if (choice.kind === 'activity') {
       const def = soul.persona.activities.find((a) => a.id === choice.activityId)
       if (!def) return
       const minutes = pickActivityDuration(def, bodyState, random)
       const thinking = await composeActivityThinking(
-        { model, store: soul.store, persona: soul.persona, priceTable },
+        lifeDeps,
         { def, bodyFacts: soul.body.renderBodyFacts(now) },
       )
+      startAction()
       soul.body.startActivity(def, thinking, minutes, now)
       soul.store.logTrace({ traceId, event: 'activity_started', level: 'info', data: { id: def.id, minutes } })
       return
@@ -602,13 +663,15 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
 
     if (choice.kind === 'pursue_desire') {
       const d = soul.store.getDesire(choice.desireId)
-      if (!d) return
-      await pursueDesire(bot, d, now, traceId)
+      if (d?.stage !== 'active' || !budgetGuard().allowed) return
+      startAction()
+      await pursueDesire(bot, d, now, traceId, budgetGuard)
       return
     }
 
     if (choice.kind === 'speak') {
       const uid = choice.userId
+      if (!bot.transport || !canContactProactively(uid, allowlist)) return
       const recalled = soul.memory.recallForTurn({
         listener: uid,
         tier: 'mid',
@@ -619,15 +682,16 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         isBackground: true,
         nameOf: (u) => soul.relations.nameOf(u),
       })
-      const recentWorks = soul.store.listWorks(undefined, 2).map((w) => `写了一篇《${w.title}》`)
+      const recentWorks = soul.store.listWorks(undefined, 2)
+        .filter((w) => !detectIdentityBreak(w.title, soul.persona)).map((w) => `写了一篇《${w.title}》`)
       const recentLifeMems = soul.store.recentMemories(12)
-        .filter((m) => m.provenance === 'L2_internal' && m.kind === 'experience')
+        .filter((m) => m.provenance === 'L2_internal' && m.kind === 'experience' && !detectIdentityBreak(m.text, soul.persona))
         .slice(0, 2)
         .map((m) => m.text.slice(0, 60))
       const recentLife = [...recentWorks, ...recentLifeMems].slice(0, 3).map((x) => `- ${x}`).join('\n')
 
       const text = await composeOutreach(
-        { model, store: soul.store, persona: soul.persona, priceTable },
+        lifeDeps,
         {
           traceId,
           purpose: choice.motive.fact,
@@ -643,8 +707,8 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
           now,
         },
       )
-      if (!text) return
-      await sendPrivate(bot, uid, text)
+      if (!text || !await sendPrivate(bot, uid, text)) return
+      startAction()
       recordReply(bot, `qq:private:${uid}`, text, now)
       if (choice.motive.kind === 'promise' && choice.motive.ref) {
         soul.store.updateScheduleStatus(choice.motive.ref, 'done')
@@ -675,6 +739,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       try {
         await run(bot, now)
       } catch (err) {
+        if (err instanceof BudgetDeferredError) return
         reportError(bot, phase, err)
       }
     })))
@@ -786,19 +851,26 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     if (due.length === 0) return
     const model = bot.soul.auxModel ?? bot.soul.chatModel
     const traceId = `rem_${randomUUID().slice(0, 8)}`
+    const budgetGuard = guardFor(bot, traceId)
     for (const item of due) {
       try {
+        const transport = bot.transport
+        if (!transport) return
+        const target = targetOf(item.threadKey, item.userId)
+        if (target.messageType === 'private' && !canContactProactively(item.userId, bot.config.proactivity.allowlist)) continue
         const text = await composeNotice(
           bot, model, traceId, now, item.userId,
           `他之前托你到点喊他：「${item.text}」。现在时间到了，用你自己的方式自然喊他一声。`,
+          budgetGuard, target.groupId,
         )
         if (text) {
-          await bot.transport?.send(targetOf(item.threadKey, item.userId), { type: 'text', text })
+          await transport.send(target, { type: 'text', text })
           recordReply(bot, item.threadKey, text, now)
           bot.soul.store.updateScheduleStatus(item.id, 'done')
           bot.soul.store.logTrace({ traceId, event: 'reminder_sent', level: 'info', data: { id: item.id, userId: item.userId } })
         }
       } catch (e) {
+        if (e instanceof BudgetDeferredError) return
         bot.soul.store.logTrace({ traceId, event: 'reminder_error', level: 'warn', data: { id: item.id, error: (e as Error).message.slice(0, 140) } })
       }
     }

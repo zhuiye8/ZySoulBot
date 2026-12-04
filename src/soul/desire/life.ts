@@ -13,8 +13,22 @@ import { nowLocal, timeHHMM, todayLocal } from '../../shared/time.ts'
 import { timeSlotOf } from '../body/engine.ts'
 import { MemoryEngine } from '../memory/engine.ts'
 import { personaIdentity, type PersonaPack } from '../persona/pack.ts'
+import { detectIdentityBreak } from '../persona/identity-guard.ts'
 import { completePrompt, parsePromptObject } from '../agent/model.ts'
 import type { PriceTable } from '../agent/model.ts'
+import { BudgetDeferredError, type BudgetGuard } from '../governance/budget.ts'
+
+interface LifeModelDeps {
+  model: ChatModel
+  store: SoulStore
+  persona: PersonaPack
+  priceTable?: PriceTable
+  budgetGuard?: BudgetGuard
+}
+
+export function canContactProactively(userId: string, allowlist: readonly string[]): boolean {
+  return Boolean(userId) && (allowlist.length === 0 || allowlist.includes(userId))
+}
 
 export interface LifeMotive {
   kind: 'promise' | 'missing' | 'social_desire' | 'clear_air' | 'make_amends'
@@ -91,6 +105,7 @@ export function collectSocialMotives(opts: {
     }>
   }>
   socialDesires: DesireRecord[]
+  allowlist?: readonly string[]
 }): LifeMotive[] {
   const out: LifeMotive[] = []
   const byId = new Map(opts.people.map((p) => [p.userId, p]))
@@ -203,7 +218,7 @@ export function collectSocialMotives(opts: {
     })
   }
 
-  return out.sort((a, b) => b.weight - a.weight)
+  return out.filter((m) => canContactProactively(m.userId, opts.allowlist ?? [])).sort((a, b) => b.weight - a.weight)
 }
 
 // ── 2) 状态连续骰子（纯代码可审计，含真实精力因子）─────────────────────
@@ -292,7 +307,7 @@ const LifeDecisionSchema = z.object({
 })
 
 export async function decideLifeAction(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   inp: {
     traceId: string
     now: Date
@@ -347,6 +362,7 @@ ${inp.currentActivity ? '- 接着做手上这件事 → {"do":"stay"}\n' : ''}- 
       temperature: 0.7,
       signal,
       priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
     const parsed = parsePromptObject(content, LifeDecisionSchema)
     if (!parsed?.success) return { kind: 'nothing' }
@@ -365,6 +381,7 @@ ${inp.currentActivity ? '- 接着做手上这件事 → {"do":"stay"}\n' : ''}- 
     }
     return { kind: 'nothing' }
   } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     deps.store.logTrace({
       traceId: inp.traceId,
       event: 'life_decide_error',
@@ -386,7 +403,7 @@ export function stripStageDirections(text: string): string {
 
 // ── 5) 活动思绪 & 自然主动措辞 ───────────────────────────────────────
 export async function composeActivityThinking(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   inp: { def: ActivityDef; bodyFacts: string },
   signal?: AbortSignal,
 ): Promise<string> {
@@ -400,16 +417,18 @@ export async function composeActivityThinking(
       temperature: 0.85,
       signal,
       priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
     const cleaned = stripStageDirections(content.trim().replace(/^["'「]|["'」]$/g, ''))
-    return cleaned.slice(0, 100)
-  } catch {
+    return detectIdentityBreak(cleaned, deps.persona) ? '' : cleaned.slice(0, 100)
+  } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     return ''
   }
 }
 
 export async function composeOutreach(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   inp: { traceId: string; purpose: string; relationFacts: string; memoryFacts: string; bodyFacts: string; recentLife?: string; now?: Date },
   signal?: AbortSignal,
 ): Promise<string | null> {
@@ -441,11 +460,13 @@ export async function composeOutreach(
       temperature: 0.8,
       signal,
       priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
     const text = content.trim()
-    if (!text || looksTruncated(text)) return null
+    if (!text || looksTruncated(text) || detectIdentityBreak(text, deps.persona)) return null
     return text
   } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     deps.store.logTrace({
       traceId: inp.traceId,
       event: 'outreach_compose_error',
@@ -473,12 +494,13 @@ const ReflectSchema = z.object({
 })
 
 export async function reflectOnToday(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   opts: { traceId: string; now?: Date; signal?: AbortSignal },
 ): Promise<number> {
   const now = opts.now ?? new Date()
   const day = todayLocal(now)
-  const todays = deps.store.recentMemories(40).filter((m) => m.createdAt.startsWith(day) && m.kind !== 'insight')
+  const todays = deps.store.recentMemories(40)
+    .filter((m) => m.createdAt.startsWith(day) && m.kind !== 'insight' && !detectIdentityBreak(m.text, deps.persona))
   if (todays.length < 2) return 0
 
   try {
@@ -489,6 +511,7 @@ export async function reflectOnToday(
       temperature: 0.6,
       signal: opts.signal,
       priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
     const parsed = parsePromptObject(content, ReflectSchema)
     if (!parsed?.success) return 0
@@ -497,6 +520,7 @@ export async function reflectOnToday(
     const memory = new MemoryEngine(deps.store)
     let added = 0
     for (const text of parsed.data.insights) {
+      if (detectIdentityBreak(text, deps.persona)) continue
       const saved = memory.remember({
         kind: 'insight',
         text,
@@ -518,6 +542,7 @@ export async function reflectOnToday(
     }
     return added
   } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     deps.store.logTrace({
       traceId: opts.traceId,
       event: 'reflect_error',

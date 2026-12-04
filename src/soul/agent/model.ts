@@ -1,4 +1,5 @@
 import type { ChatModel, ChatResponse, SoulStore, TokenUsage } from '../../shared/ports.ts'
+import { BudgetDeferredError, type BudgetGuard } from '../governance/budget.ts'
 
 export interface PriceTable {
   inputPerMillionCny: number
@@ -35,9 +36,13 @@ export async function completePrompt(model: ChatModel, store: SoulStore, prompt:
   system: string
   user: string
   temperature: number
+  maxTokens?: number
   signal?: AbortSignal
   priceTable?: PriceTable
+  budgetGuard?: BudgetGuard
 }): Promise<string> {
+  const budget = prompt.budgetGuard?.()
+  if (budget && !budget.allowed) throw new BudgetDeferredError(budget)
   const res = await model.complete({
     messages: [
       { role: 'system', content: prompt.system },
@@ -45,6 +50,7 @@ export async function completePrompt(model: ChatModel, store: SoulStore, prompt:
     ],
     reasoningEffort: 'low',
     temperature: prompt.temperature,
+    maxTokens: prompt.maxTokens,
     signal: prompt.signal,
   })
   recordUsage(store, prompt.scene, res, prompt.priceTable)

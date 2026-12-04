@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { SqliteSoulStore } from '../../src/storage/sqlite-store.ts'
 import { loadPersonaPack } from '../../src/storage/persona-loader.ts'
 import { BodyEngine } from '../../src/soul/body/engine.ts'
-import { checkBuildScope, DesireEngine } from '../../src/soul/desire/engine.ts'
-import { lifeRoll } from '../../src/soul/desire/life.ts'
+import { checkBuildScope, DesireEngine, sameTopic } from '../../src/soul/desire/engine.ts'
+import { collectSocialMotives, lifeRoll } from '../../src/soul/desire/life.ts'
 import { CredentialStore } from '../../src/storage/credentials-store.ts'
 import { ApprovalManager, isApprovalGranted } from '../../src/soul/governance/approval.ts'
 import { checkAutonomousBudget, inQuietHours } from '../../src/soul/governance/budget.ts'
@@ -31,6 +31,68 @@ function stubModel(reply: string): ChatModel {
 }
 
 describe('DesireEngine (dedup, bidirectional tick, scope routing, shaping, mind wandering)', () => {
+  it('cools down reformulated topics for 72 hours and leaves active wander duplicates unchanged', async () => {
+    const store = new SqliteSoulStore(':memory:')
+    try {
+      const persona = loadPersonaPack(fileURLToPath(new URL('../../personas/nahida', import.meta.url)))
+      const engine = new DesireEngine(store)
+      const initial = '我想拆开木鸟的关节看看卡在哪里'
+      const reworded = '我想把那只木鸟的翅膀转轴再缩小一点'
+      assert.equal(sameTopic(initial, reworded), true)
+      assert.equal(sameTopic(initial, '我想拆开纸鸟的关节看看卡在哪里'), false)
+      assert.equal(sameTopic(initial, '我想给木鸟写一首歌'), false)
+      assert.equal(sameTopic(initial, '我想给木鸟涂色'), false)
+      const start = new Date(2026, 11, 1, 10)
+      const opts = { source: 'wander' as const, stage: 'active' as const, motive: 'curiosity', why: '要让翅膀动得顺', now: start }
+      const first = engine.seed({ ...opts, want: initial })!
+      const before = store.getDesire(first.id)
+      const later = new Date(start.getTime() + 60 * 60_000)
+      assert.deepEqual(engine.seed({ ...opts, want: reworded, now: later, strength: 0.9 }), before)
+      assert.deepEqual(store.getDesire(first.id), before)
+      for (const stage of ['fulfilled', 'faded', 'abandoned'] as const) {
+        engine.save({ ...first, stage })
+        assert.equal(engine.seed({ ...opts, want: reworded, now: later }), null, stage)
+      }
+      assert.equal(engine.seed({ ...opts, want: '我想帮孩子折纸', why: '我其实是 AI。' }), null)
+      const mem = {
+        kind: 'experience', sensitivity: 'open', tier: 'season', source: 'life', threadKey: 'life',
+        provenance: 'L2_internal', disclosable: 'volunteer', consented: false, affect: null,
+      } as const
+      store.addMemory({ ...mem, about: [], text: '孩子辨认出了灯塔。', createdAt: '2026-12-01 10:01:00' })
+      store.addMemory({ ...mem, about: [], text: '我曾拆开木鸟的关节看看。', createdAt: '2026-12-01 10:02:00' })
+      store.addMemory({ ...mem, about: [], text: '我只是在扮演纳西妲。', createdAt: '2026-12-01 10:03:00' })
+      const base = stubModel(JSON.stringify({ kind: 'thought', want: reworded, why: '忽然想研究旧玩具' }))
+      const model: ChatModel = { ...base, async complete(request) {
+        const prompt = request.messages[1]!.content
+        assert.match(prompt, /孩子辨认出了灯塔/)
+        assert.doesNotMatch(prompt, /我曾拆开|扮演纳西妲/)
+        assert.match(prompt, /近期已经反复琢磨过的话题[\s\S]*木鸟/)
+        return base.complete(request)
+      } }
+      assert.equal(await engine.mindWander({ model, persona, body: new BodyEngine(store), random: () => 0 }, { traceId: 'wander', now: later }), null)
+      const released = engine.seed({ ...opts, want: reworded, now: new Date(start.getTime() + 73 * 3_600_000) })
+      assert.ok(released)
+      assert.notEqual(released.id, first.id)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('blocks social motives for an invented recipient outside the allowlist', () => {
+    const store = new SqliteSoulStore(':memory:')
+    try {
+      const now = new Date()
+      const engine = new DesireEngine(store)
+      const rogue = engine.seed({ source: 'wander', motive: 'curiosity', want: '我想去聊聊新鲜事', why: '忽然想起', aboutUser: 'fake-id', exitKind: 'social', now })!
+      const permitted = engine.seed({ source: 'wander', motive: 'curiosity', want: '我想分享秋天的花', why: '刚看见开花', aboutUser: 'friend', exitKind: 'social', now })!
+      const args = { now, people: [], promises: [], socialDesires: [rogue, permitted] }
+      assert.deepEqual(collectSocialMotives({ ...args, allowlist: ['friend'] }).map((m) => m.userId), ['friend'])
+      assert.equal(collectSocialMotives({ ...args, allowlist: [] }).length, 2)
+    } finally {
+      store.close()
+    }
+  })
+
   it('merges duplicate wants, grows active desires, decays waiting ones, and fades stale ones', () => {
     const store = new SqliteSoulStore(':memory:')
     try {
@@ -133,7 +195,7 @@ describe('DesireEngine (dedup, bidirectional tick, scope routing, shaping, mind 
         aboutUser: '1563359387',
       }))
       const w = await desires.mindWander({ model: wanderModel, persona, body, random: () => 0 }, { traceId: 't_w' })
-      assert.equal(w.kind, 'thought')
+      assert.equal(w?.kind, 'thought')
       assert.ok(desires.active().some((d) => d.source === 'wander' && d.exitKind === 'social'))
     } finally {
       store.close()

@@ -88,9 +88,10 @@ export class ApprovalManager {
   }
 
   decide(rec: ApprovalRecord, status: 'approved' | 'rejected', now: Date, note: string): void {
+    if (this.pending(now)?.id !== rec.id) return
     this.resolve(rec, status, now)
     const desire = this.store.getDesire(rec.targetId)
-    if (!desire) return
+    if (desire?.stage !== 'waiting_approval') return
     desire.stage = 'active'
     desire.blocker = null
     if (status === 'approved') {

@@ -13,6 +13,12 @@ export function todayLocal(d: Date = new Date()): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
+export function localMidnightIso(now: Date): string {
+  const midnight = new Date(now)
+  midnight.setHours(0, 0, 0, 0)
+  return midnight.toISOString()
+}
+
 export function nowLocal(d: Date = new Date()): string {
   return `${todayLocal(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }

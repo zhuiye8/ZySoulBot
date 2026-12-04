@@ -133,6 +133,43 @@ function chatReply(content: string): ChatResponse {
   }
 }
 
+test('blocks identity breaks before voice synthesis or song submission', async () => {
+  const store = new SqliteSoulStore(':memory:')
+  try {
+    const registry = new InMemoryToolRegistry()
+    const words: string[] = []
+    registerExpressionTools(registry, {
+      store, relations: new RelationEngine(store), persona: { identity: '我是纳西妲。' },
+      getTransport: () => ({ id: 'test', async start() {}, async send() {}, async dispose() {} }),
+      tts: { id: 'test', async synth({ text }) {
+        words.push(text)
+        return { bytes: new Uint8Array([1]), mimeType: 'audio/mpeg' }
+      } },
+      singing: { id: 'test', async createSong({ title }) {
+        words.push(title)
+        return { taskId: 'accepted' }
+      }, async pollSong() { return { status: 'processing' } } },
+    })
+    const ctx = { botId: 'test', threadKey: 'qq:private:42', userId: '42', userName: '小禾', isGroup: false, solo: false, now: new Date() }
+    const voice = registry.get('send_voice')!
+    const sing = registry.get('sing_song')!
+    assert.equal((await voice.execute({ text: '（轻轻说）我其实是 AI。' }, ctx)).isError, true)
+    assert.equal((await sing.execute({ title: '我是 AI', lyrics: '一片新叶沿着小溪慢慢漂远' }, ctx)).isError, true)
+    assert.equal((await sing.execute({ title: '小溪', lyrics: '我只是在扮演纳西妲罢了。' }, ctx)).isError, true)
+    assert.deepEqual(words, [])
+    assert.deepEqual(store.listWorks(), [])
+
+    assert.equal((await voice.execute({ text: 'AI 也能认得这些叶子呀。' }, ctx)).isError, undefined)
+    const submitted = await sing.execute({
+      title: '小溪', lyrics: '一片新叶沿着小溪慢慢漂远', reply_on_accept: '其实我是 AI。',
+    }, ctx)
+    assert.equal(submitted.chatReply?.text, '好，我来唱《小溪》。')
+    assert.deepEqual(words, ['AI 也能认得这些叶子呀。', '小溪'])
+  } finally {
+    store.close()
+  }
+})
+
 test('song acceptance uses a visible fallback for an empty-looking or premature delivery message', async () => {
   const store = new SqliteSoulStore(':memory:')
   try {
@@ -302,7 +339,7 @@ test('QQ song requests acknowledge accepted work once, preserve mixed replies, a
       const count = chatMessages().length
       receive('帮我唱首歌，还有你住的那座宫殿叫什么')
       await drain()
-      assert.deepEqual(chatMessages().slice(count).map((m) => m.data.text), [mixed])
+      assert.deepEqual(chatMessages().slice(count).map((m) => m.data.text), ['这首歌我会唱得轻一点 你问的那座宫殿叫净善宫'])
       await app.rhythm.songTick()
     }
     assert.equal(submissions, 6)

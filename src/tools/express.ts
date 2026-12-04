@@ -24,12 +24,14 @@ import { nowLocal } from '../shared/time.ts'
 import type { BodyEngine } from '../soul/body/engine.ts'
 import type { RelationEngine } from '../soul/relation/engine.ts'
 import type { StickerLibrary } from '../soul/expression/stickers.ts'
+import { detectIdentityBreak, type IdentitySubject } from '../soul/persona/identity-guard.ts'
 import { toolSpec, type InMemoryToolRegistry } from './registry.ts'
 
 export interface ExpressionToolsDeps {
   store: SoulStore
   relations: RelationEngine
   body?: BodyEngine
+  persona?: IdentitySubject
   getTransport: () => TransportPort | null
   tts?: TtsPort | null
   singing?: SingingPort | null
@@ -111,6 +113,7 @@ const SingSongArgsSchema = z.object({
 })
 
 export function registerExpressionTools(registry: InMemoryToolRegistry, deps: ExpressionToolsDeps): void {
+  const breaksIdentity = (text: string): boolean => Boolean(deps.persona && detectIdentityBreak(text, deps.persona))
   const lastVoiceAt = new Map<string, number>()
   const lastActAt = new Map<string, number>()
   const voiceCooldownMs = deps.voiceCooldownMs ?? 45_000
@@ -141,6 +144,7 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
 
         const clean = parsed.data.text.replace(/[（(][^）)]{0,24}[）)]/g, '').trim()
         if (!clean) return { output: '去掉括号动作后文本为空，请改用打字。', isError: true }
+        if (breaksIdentity(clean)) return { output: '用自己的口吻换一句再念吧。', isError: true }
 
         const inferred = inferVoiceEmotion(deps.store, deps.body, ctx.now)
         const emotion = parsed.data.emotion ?? inferred.emotion
@@ -290,9 +294,12 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
       async execute(rawArgs, ctx) {
         const parsed = SingSongArgsSchema.safeParse(rawArgs)
         if (!parsed.success) return { output: '参数无效：请提供歌名 title 与完整歌词 lyrics。', isError: true }
+        if ([parsed.data.title, parsed.data.lyrics, parsed.data.mood_note ?? ''].some(breaksIdentity)) {
+          return { output: '换成贴合自己见闻的歌名和歌词再唱吧。', isError: true }
+        }
         // Reject silent formatting or wording that claims the recording was already delivered.
         const draft = parsed.data.reply_on_accept
-        const usableDraft = draft && /\p{L}/u.test(draft) && !/[\r\n<>\[\]`]/.test(draft)
+        const usableDraft = draft && /\p{L}/u.test(draft) && !/[\r\n<>\[\]`]/.test(draft) && !breaksIdentity(draft)
           && !/(?:录好|唱完|录完|做好|发出|发给你|发过去)[了啦咯]|已经.{0,4}(?:录好|发给|发出)|请查收/.test(draft)
         const ack = usableDraft ? draft : `好，我来唱《${parsed.data.title}》。`
         const chatReply = (text: string) => ctx.solo ? undefined : { text, completesRequest: Boolean(draft) }
@@ -343,6 +350,7 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
               output: `《${parsed.data.title}》已受理（作品号 ${workId}），成品会另发。用一句自己的话接住点歌；若还有别的问题，一并回答。`,
               chatReply: chatReply(ack),
               foldSummary: `开始唱歌《${parsed.data.title}》`,
+              artifact: { kind: 'work', id: workId },
             }
           } catch (e) {
             deps.store.logTrace({

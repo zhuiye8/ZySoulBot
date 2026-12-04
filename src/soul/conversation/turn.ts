@@ -12,13 +12,16 @@ import type {
   ImagePart,
   ReasoningEffort,
   SoulStore,
+  ToolArtifact,
   ToolLayer,
   ToolRegistry,
 } from '../../shared/ports.ts'
 import { nowLocal, systemClock, timeHHMM } from '../../shared/time.ts'
 import type { Clock } from '../../shared/time.ts'
-import { pickRelevantWorldFacts } from '../persona/pack.ts'
+import { pickRelevantWorldFacts, pickVoiceAnchors } from '../persona/pack.ts'
 import type { PersonaPack } from '../persona/pack.ts'
+import { detectIdentityBreak, fallbackInCharacterReply, isIdentityChallenge } from '../persona/identity-guard.ts'
+import { BudgetDeferredError, type BudgetGuard } from '../governance/budget.ts'
 import type { BodyEngine } from '../body/engine.ts'
 import { intimacyTierOf } from '../memory/engine.ts'
 import type { MemoryEngine } from '../memory/engine.ts'
@@ -238,6 +241,7 @@ export interface TurnInput {
   maxHistoryMessages?: number
   compactDropCount?: number
   signal?: AbortSignal
+  budgetGuard?: BudgetGuard
   onReply?: (reply: string) => Promise<void>
 }
 
@@ -245,6 +249,7 @@ export interface TurnOutput {
   traceId: string
   reply: string
   toolSummaries: string[]
+  artifacts: ToolArtifact[]
   steps: number
   stopReason: LoopStopReason
   toolsHash: string
@@ -300,6 +305,10 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   const bodyState = deps.body.state(now)
 
   if (input.mode === 'chat') {
+    const anchors = pickVoiceAnchors(deps.persona, rel.turns + history.length + now.getMinutes(), 2)
+    if (anchors.length) {
+      dynamicParts.push(`语感参考（只取轻盈自然的口吻与短句节奏，不要照抄内容）：${anchors.map((anchor) => `「${anchor}」`).join('、')}`)
+    }
     const tier = intimacyTierOf(rel.stage)
     const shared = deps.memory.sharedStories(input.userId, 3, {
       isStrained,
@@ -350,6 +359,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   }
 
   const isPushback = input.mode === 'chat' && PUSHBACK_RE.test(input.text)
+  const identityChallenge = input.mode === 'chat' && isIdentityChallenge(input.text)
   const useInnerMonologue = input.mode === 'chat'
     && (
       !isGroup
@@ -358,13 +368,17 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
       || bodyState.pad.p < deps.body.baseline.p - 0.16
       || COLD_OR_HOSTILE_RE.test(input.text)
       || lastAsked
+      || identityChallenge
     )
   if (useInnerMonologue) {
     const spineHint = (isPushback || isStrained || COLD_OR_HOSTILE_RE.test(input.text))
       ? '对方此刻带有观点施压或情绪摩擦，先在「独立判断」里抛开对方想听什么、从零按自己的见闻站稳立场，再用自己的口吻说出来。'
       : ''
+    const identityHint = identityChallenge
+      ? '如果对方嫌刚才那句拗口，就当场换句更自然的口语；如果是直球追问身份，就轻快说清你是角色本人，绝不跳出角色自称 AI、自称在扮演或解释程序实现。'
+      : ''
     dynamicParts.push(
-      `（开口前先写一行简短的 <inner>行为:… | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的话。${spineHint}先听清对方在接哪句话。他希望你再说点什么，就自己往下聊；他对刚才的说法有意见，就在这句里换个说法。讲到自己的事，分清一向喜欢的、打算做的和此刻正在做的。<inner> 里的内容不会发给对方。）`,
+      `（开口前先写一行简短的 <inner>行为:接话/分享当下见闻/表达困惑/温和坚持/静静陪着/提问 | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的自然口语回复。${spineHint}${identityHint}「提问」不是默认选项，尤其打招呼或刚问过时优先自然接话；不要凭空编造正在削木头或做拼图，只有此刻状态里真在做某事才顺口提；说话简短轻盈（多数 1–2 句、25–50 字内），不用破折号「——」和「我这边/所以」书面腔；<inner> 里的内容不会发给对方，也不会记进对话历史。）`,
     )
   }
 
@@ -428,6 +442,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
         signal: input.signal,
       },
       signal: input.signal,
+      budgetGuard: input.mode === 'solo' ? input.budgetGuard : undefined,
     },
   )
 
@@ -444,26 +459,56 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   // P1-CONV-01：若整条输出全被包在 <inner> 里（含截断未闭合）导致公开正文为空，做一次受限收尾，绝不恢复原始独白
   if (!reply && stripped.hadInner && input.mode === 'chat' && !input.signal?.aborted) {
     try {
-      const wrap = await deps.chatModel.complete({
-        messages: [
-          { role: 'system', content: deps.persona.staticSystemPrompt },
-          { role: 'user', content: `${effectiveUserText}\n\n（请直接说出要回复给对方的话，不要使用 <inner> 标签。）` },
-        ],
-        reasoningEffort: 'low',
+      const wrap = await completePrompt(deps.chatModel, deps.store, {
+        scene: 'chat',
+        system: deps.persona.staticSystemPrompt,
+        user: `${effectiveUserText}\n\n（请直接说出要回复给对方的话，不要使用 <inner> 标签。）`,
         temperature: 0.7,
         maxTokens: 160,
         signal: input.signal,
+        priceTable: deps.priceTable,
       })
-      const cleanedWrap = stripInnerMonologue(wrap.content).reply
+      const cleanedWrap = stripInnerMonologue(wrap).reply
       if (cleanedWrap) reply = cleanedWrap
     } catch {
       // 收尾失败保持静默，绝不泄露 inner
     }
   }
-  const foldedSummary = loopRes.toolSummaries.length > 0 ? loopRes.toolSummaries.join('；') : null
+  const identityBreak = detectIdentityBreak(reply, deps.persona)
+  if (identityBreak) {
+    deps.store.logTrace({
+      traceId, event: 'identity_break_rewritten', level: 'warn',
+      data: { reason: identityBreak.reason },
+    })
+    const draft = reply
+    reply = ''
+    if (!input.signal?.aborted) {
+      try {
+        const rewrite = await completePrompt(deps.chatModel, deps.store, {
+          scene: input.mode === 'solo' ? 'solo' : 'chat',
+          system: deps.persona.staticSystemPrompt,
+          user: `${effectiveUserText}\n\n（改写下面的原稿，只写一两句自然的公开答复。保留有依据的事实。嫌刚才的话拗口就当场换句口语；被直球追问身份时，用第一人称说清自己是谁。不要说自己是 AI、在扮演，或解释程序实现。）\n原稿：${JSON.stringify(draft)}`,
+          temperature: 0.4,
+          maxTokens: 160,
+          signal: input.signal,
+          priceTable: deps.priceTable,
+          budgetGuard: input.mode === 'solo' ? input.budgetGuard : undefined,
+        })
+        reply = stripInnerMonologue(rewrite).reply
+      } catch (error) {
+        if (error instanceof BudgetDeferredError) loopRes.stopReason = 'budget_deferred'
+      }
+    }
+    if (!reply || detectIdentityBreak(reply, deps.persona)) {
+      reply = loopRes.stopReason === 'budget_deferred' ? '' : fallbackInCharacterReply(input.text, deps.persona)
+    }
+  }
+  const foldedSummary = loopRes.toolSummaries.filter((text) => !detectIdentityBreak(text, deps.persona)).join('；') || null
 
   // 真实消耗一点精力（独处重活消耗更多）
-  deps.body.spendEnergy(input.mode === 'solo' ? 0.04 : 0.015, now)
+  if (loopRes.steps > 0 || loopRes.stopReason !== 'budget_deferred') {
+    deps.body.spendEnergy(input.mode === 'solo' ? 0.04 : 0.015, now)
+  }
 
   let delivered = !input.onReply
   let confirmedReply = reply
@@ -482,7 +527,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
       })
     }
   }
-  if (persistChat && confirmedReply) {
+  if (persistChat && confirmedReply && !detectIdentityBreak(confirmedReply, deps.persona)) {
     deps.store.appendMessage({
       threadKey: input.threadKey, role: 'assistant', userId: input.botId, userName: deps.persona.name,
       content: confirmedReply, toolSummary: foldedSummary, mediaJson: null, createdAt: nowLocal(now),
@@ -495,7 +540,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   const aux = deps.auxModel ?? deps.chatModel
   if (persistChat && confirmedReply && !isTrivialMessage(input.text)) {
     const existingTensions = deps.relations.get(input.userId).tensions
-      .filter((t) => t.source === 'user')
+      .filter((t) => t.source === 'user' && !detectIdentityBreak(t.text, deps.persona))
       .map((t) => t.text)
     const regime = deps.relations.sentimentRegime(input.userId, now)
     extracted = await runUnifiedExtract({
@@ -548,6 +593,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
     traceId,
     reply,
     toolSummaries: loopRes.toolSummaries,
+    artifacts: loopRes.artifacts,
     steps: loopRes.steps,
     stopReason: loopRes.stopReason,
     toolsHash: loopRes.toolsHash,
@@ -623,11 +669,16 @@ function applyExtraction(
   },
 ): void {
   const { extracted, userId, who, rawDisplayName, threadKey, isGroup, userText, now, traceId } = ctx
+  const safeText = (text: string): string => detectIdentityBreak(text, deps.persona) ? '' : text.trim()
+  const happened = safeText(extracted.happened)
+  const tensionNote = safeText(extracted.tensionNote)
+  const selfMistake = safeText(extracted.selfMistake)
+  const desireHint = safeText(extracted.desireHint)
 
   // 1) 写入事实记忆（L0_external 一手用户陈述）+ 联动改称呼与旧称呼记忆双时态失效
   const stamp = nowLocal(now)
-  for (const f of extracted.facts.slice(0, 2)) {
-    if (isSelfNarration(f.text)) continue
+  const facts = extracted.facts.filter((f) => safeText(f.text) && !isSelfNarration(f.text))
+  for (const f of facts.slice(0, 2)) {
     const saved = deps.memory.remember({
       kind: 'fact',
       text: f.text,
@@ -642,7 +693,7 @@ function applyExtraction(
       affect: extracted.affect.kind,
       createdAt: stamp,
     })
-    const nextCall = f.call?.trim() ?? ''
+    const nextCall = safeText(f.call ?? '')
     if (nextCall) {
       const sameAsDefaultNick = Boolean(rawDisplayName?.trim()) && nextCall === rawDisplayName!.trim()
       const userExplicitlyNamed = EXPLICIT_CALL_RE.test(userText)
@@ -671,10 +722,10 @@ function applyExtraction(
   }
 
   // 2) 写入经历记忆（L1_shared 真实互动经历）
-  if (extracted.happened.trim()) {
+  if (happened) {
     deps.memory.remember({
       kind: 'experience',
-      text: `${who}：${extracted.happened.trim()}`,
+      text: `${who}：${happened}`,
       about: [userId],
       sensitivity: 'personal',
       tier: extracted.affect.intensity >= 0.65 ? 'lasting' : 'season',
@@ -704,36 +755,37 @@ function applyExtraction(
   // 4) 更新三轴关系（含债务封顶修复、原话引证心结与反向愧疚心结）
   if (extracted.relationFeel !== 'same' && extracted.relationFeel !== 'unclear') {
     const quote = userText.trim().slice(0, 30)
-    const note = extracted.tensionNote.trim()
+    const note = tensionNote
       || (extracted.relationFeel === 'worse+' || extracted.relationFeel === 'worse++'
-        ? (extracted.happened.trim() ? `${extracted.happened.trim()}（原话：「${quote}」）` : `${who}说了「${quote}」让我不太舒服`)
+        ? (happened ? `${happened}（原话：「${quote}」）` : `${who}说了「${quote}」让我不太舒服`)
         : undefined)
-    deps.relations.applyFeel(userId, extracted.relationFeel as Feel, extracted.signalKind, now, note)
+    deps.relations.applyFeel(userId, extracted.relationFeel as Feel, extracted.signalKind, now, safeText(note ?? '') || undefined)
   }
-  if (extracted.selfMistake.trim()) {
-    deps.relations.addSelfTension(userId, extracted.selfMistake.trim(), 0.55, now)
+  if (selfMistake) {
+    deps.relations.addSelfTension(userId, selfMistake, 0.55, now)
     deps.body.appraise({
       source: 'chat',
       affectKind: 'guilty',
       intensity: 0.55,
       confidence: 0.85,
-      text: extracted.selfMistake.trim(),
+      text: selfMistake,
       who,
       now,
     })
   }
 
   // 5) P2-DES-01：对话中冒出的新念头统一经过 DesireEngine.seed（享受去重、容量上限与 3-gram 门禁）
-  if (extracted.desireHint.trim()) {
+  if (desireHint) {
     const desireEngine = deps.desires ?? new DesireEngine(deps.store)
     desireEngine.seed({
       source: 'chat',
       motive: 'curiosity',
-      want: extracted.desireHint.trim(),
+      want: desireHint,
       why: `和${who}聊起「${userText.slice(0, 30)}」时冒出来的念头`,
       exitKind: 'experience',
       aboutUser: userId,
       strength: 0.45,
+      persona: deps.persona,
       now,
     })
   }

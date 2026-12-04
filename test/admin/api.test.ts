@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { ZysoulConfigSchema } from '../../src/shared/config.ts'
 import type { ChatModel, TtsPort } from '../../src/shared/ports.ts'
 import { createApp } from '../../src/app.ts'
+import { localMidnightIso } from '../../src/shared/time.ts'
 
 const SRC_PERSONA = resolve(process.cwd(), 'personas/nahida')
 
@@ -46,6 +47,7 @@ test('Hono Admin API: auth + CSRF + overview + FTS5 memories + persona hot-reloa
       }],
     })
 
+    const now = new Date(2026, 11, 4, 1)
     const app = createApp(cfg, {
       inMemoryDb: true,
       chatModelOverride: fakeModel,
@@ -54,6 +56,7 @@ test('Hono Admin API: auth + CSRF + overview + FTS5 memories + persona hot-reloa
       adminAuthFilePath: join(dir, 'admin-auth.json'),
       adminInitialPassword: 'test-password-123',
       listenAdmin: false,
+      clock: { now: () => now },
     })
 
     const api = app.admin!.app
@@ -121,11 +124,30 @@ test('Hono Admin API: auth + CSRF + overview + FTS5 memories + persona hot-reloa
     })
 
     // 4) Overview & FTS5 记忆搜索 & 删除
+    const midnight = Date.parse(localMidnightIso(now))
+    const entry = { scene: 'chat', model: 'fake', inputTokens: 10, outputTokens: 2, cachedTokens: 0, reasoningTokens: 0, estCostCny: 0 }
+    bot.store.recordTokens({ ...entry, createdAt: new Date(midnight - 1).toISOString() })
+    bot.store.recordTokens({ ...entry, createdAt: new Date(midnight).toISOString() })
     const ovRes = await api.request('/api/bots/nahida/overview', { headers: authHeaders })
     assert.equal(ovRes.status, 200)
-    const ov = await ovRes.json() as { bot: { name: string }; kpis: { missingCredentials: number } }
+    const ov = await ovRes.json() as { bot: { name: string }; kpis: { missingCredentials: number; todayTurns: number; todayTokens: number } }
     assert.equal(ov.bot.name, '纳西妲')
     assert.equal(ov.kpis.missingCredentials, 1)
+    assert.equal(ov.kpis.todayTurns, 1)
+    assert.equal(ov.kpis.todayTokens, 12)
+    const usageRes = await api.request('/api/bots/nahida/tokens', { headers: authHeaders })
+    const usage = await usageRes.json() as { today: { byScene: { chat: { calls: number } } } }
+    assert.equal(usage.today.byScene.chat.calls, 1)
+
+    const desire = bot.soul.desires.seed({ source: 'chat', motive: 'curiosity', want: '写一个记花期的脚本', why: '想整理花期', now })!
+    bot.soul.desires.save({ ...desire, stage: 'waiting_approval' })
+    const approval = bot.soul.approvals.open({ kind: 'approval', targetId: desire.id, what: '可以登记脚本吗', now })!
+    const abandoned = await api.request(`/api/bots/nahida/desires/${desire.id}/abandon`, { method: 'POST', headers: mutHeaders })
+    assert.equal(abandoned.status, 200)
+    assert.equal(bot.store.listApprovals().find((a) => a.id === approval.id)?.status, 'rejected')
+    bot.soul.approvals.decide(approval, 'approved', now, '迟到的批准')
+    assert.equal(bot.store.getDesire(desire.id)?.stage, 'abandoned')
+    assert.equal(bot.store.listApprovals().find((a) => a.id === approval.id)?.status, 'rejected')
 
     const memSearch = await api.request('/api/bots/nahida/memories?q=%E8%BD%BB%E9%9F%B3%E4%B9%90', { headers: authHeaders })
     assert.equal(memSearch.status, 200)

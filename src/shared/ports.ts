@@ -104,12 +104,18 @@ export interface ToolRunContext {
   signal?: AbortSignal
 }
 
+export interface ToolArtifact {
+  kind: 'work' | 'capability'
+  id: string
+}
+
 export interface ToolRunResult {
   output: string
   /** A user-visible outcome, available only after execution. Complete answers can end a single-tool chat step. */
   chatReply?: { text: string; completesRequest: boolean }
   /** 折叠进长期历史的极简一行摘要（避免几千字网页/日志反复计费） */
   foldSummary?: string
+  artifact?: ToolArtifact
   isError?: boolean
 }
 
@@ -365,6 +371,8 @@ export interface DesireRecord {
   strength: number
   thoughtCount: number
   progressNote: string | null
+  /** 预算触发延期前已经登记的产物，用于下次续接时核验。 */
+  deferredArtifacts?: ToolArtifact[] | null
   aboutUser: string | null
   parentId: string | null
   /** 最近一次真实推进时间戳（与 tick 时间分离，防止卡死任务被无限续期 TTL） */
@@ -522,7 +530,7 @@ export interface SoulStore {
   }
   tokenDailySeries(days?: number): Array<{ day: string; calls: number; input: number; cached: number; output: number; costCny: number }>
   logTrace(entry: TraceEntry): void
-  recentTraces(limit: number): TraceEntry[]
+  recentTraces(limit: number, event?: string): TraceEntry[]
 
   // 一键清空单 bot 运行记忆（不动人设）
   wipeRuntimeData(): void
