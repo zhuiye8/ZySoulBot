@@ -8,7 +8,7 @@
 
 ## 0. 核心哲学与工程铁律
 
-1. **不是聊天机器人，是在造一个“活着的人”**：代码是她的身体、记忆和感官，判断标准是“她像不像一个有自己生活、脾气与好奇心的存在”。
+1. **角色有自己的生活和身份。** 她怎样理解自己，由人设中的身份和来历决定。用哪种模型、接在哪个平台，属于运行配置。纳西妲以须弥草神的身份在 QQ 上认识人；另一个人设也可以明确写出自己是人工智能。判断一轮对话，要看这个人以她的性格、当下的心情和与对方的交情，会怎样接住上一句话。
 2. **给事实，不教她做事**：上下文里陈述客观事实（场合、时间、身体感受、共同经历、刚发生的事），尽量不写“你要…/不要…”式规矩，也不用代码强行改写她的回复语气。
 3. **灵魂是资产，模型是引擎**：人设、记忆、情绪、关系、欲望、作品和对话历史 100% 归中枢独占（`data/bots/<id>/`）；底层 LLM / 语音 / 唱歌 / 平台均可替换，**绝不出现双重记忆**。
 4. **手脑合一（灵魂原生轻量 Agent Loop）**：不把她割裂成“只会聊天的嘴”和“被外部裁判切出来的手”。她在日常聊天和独处生活里随时拥有合适的工具腰带，自己决定要不要搜一下、翻一下日记、写个小脚本、或者唱一首歌。
@@ -188,8 +188,8 @@ zySoulbot/
 **架构接入方式**：
 1. `shared/ports.ts` 定义厂商无关的 `SingingPort`（`createSong({ title, lyrics, style, vocalId }) → { taskId }`、`pollSong(taskId) → { status, audioUrl?, durationSec?, error? }`），`src/llm/mureka.ts` 实现它；
 2. **完全异步、不阻塞聊天**：
-   - 她调用 `sing_song` 工具（不论是用户点唱还是她自己写词想唱）→ 写入 `works` 表（状态 `generating`）→ 当轮立刻轻声应一句（如“我试着哼一下，等我一小会儿”）；
-   - `rhythm` 后台轮询进度（~30–90 秒），完成后下载音频到本地 `data/bots/<id>/media/songs/`，更新 `works` 状态，入 `SerialQueue` 投递给目标 QQ（语音/音频消息）并附一句她自己的感受，同时沉淀为记忆与作品记录；
+   - 单独点歌时，`sing_song` 可用 `reply_on_accept` 预写一句角色接话。取得服务商任务号并保存作品后才发送。若同轮还有别的问题，模型继续处理，合成一条答复。独处创作只存作品。
+   - `rhythm` 下载完成的音频并保存在 `data/bots/<id>/media/songs/`。点唱作品按记录的原会话投递一条语音，生成失败则在原会话说明一次。QQ 暂时不可达时保留待送状态，后续轮询继续投递。
    - 后台可视化「作品与歌单」页可直接在线播放她唱过的每首歌、看她写的词和当时的心情。
 
 ---
@@ -210,7 +210,7 @@ zySoulbot/
 | `schedule` | 精确提醒 + 承诺约定 | `id, kind, user_id, thread_key, text, due_at, status, created_at` |
 | `pending_replies` | 忙时暂存待回消息（重启不丢） | `id, user_id, user_name, thread_key, text, created_at` |
 | `capabilities` | 她学会的技能台账 | `name, kind, summary, skill_dir, status, created_at` |
-| `works` | 她的作品库（歌曲/歌词/画作等） | `id, kind, title, content, media_path, status, external_task_id, for_user, mood_note, created_at` |
+| `works` | 她的作品库（歌曲/歌词/画作等） | `id, kind, title, content, media_path, status, external_task_id, for_user, delivery_thread_key, mood_note, created_at` |
 | `token_ledger` | 全量 Token 与缓存账本 | `id, scene, model, input_tokens, cached_tokens, output_tokens, reasoning_tokens, est_cost_cny, created_at` |
 | `traces` | 结构化可观测日志（含所有降级错误） | `id, trace_id, event, level, data_json, created_at` |
 

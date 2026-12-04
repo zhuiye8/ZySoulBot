@@ -3,18 +3,17 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { systemClock } from '../../shared/time.ts'
 import { memoryStrength } from '../../soul/memory/engine.ts'
-import type { AdminContext } from '../context.ts'
+import { botRoutes, type AdminContext } from '../context.ts'
 
 const WipeSchema = z.object({
   confirm: z.string().min(1),
 })
 
 export function registerMemoryRoutes(app: Hono, ctx: AdminContext): void {
+  const route = botRoutes(app, ctx)
   const clock = ctx.clock ?? systemClock
 
-  app.get('/api/bots/:id/memories', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/memories', (c, bot) => {
     const q = (c.req.query('q') ?? '').trim()
     const limit = Math.min(200, Math.max(10, Number(c.req.query('limit') ?? 60) || 60))
     const raw = q
@@ -28,17 +27,13 @@ export function registerMemoryRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ query: q, items })
   })
 
-  app.delete('/api/bots/:id/memories/:mid', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('DELETE', '/api/bots/:id/memories/:mid', (c, bot) => {
     const removed = bot.soul.store.removeMemory(c.req.param('mid'))
     if (!removed) return c.json({ error: 'Memory not found' }, 404)
     return c.json({ ok: true })
   })
 
-  app.get('/api/bots/:id/relations', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/relations', (c, bot) => {
     const list = bot.soul.store.listRelations().map((r) => ({
       ...r,
       displayName: bot.soul.relations.nameOf(r.userId),
@@ -52,16 +47,12 @@ export function registerMemoryRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ relations: list })
   })
 
-  app.get('/api/bots/:id/threads', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/threads', (c, bot) => {
     const threads = bot.soul.store.listThreads(50)
     return c.json({ threads })
   })
 
-  app.get('/api/bots/:id/messages', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/messages', (c, bot) => {
     const threadKey = (c.req.query('threadKey') ?? '').trim()
     if (!threadKey) return c.json({ error: 'threadKey required' }, 400)
     const limit = Math.min(200, Math.max(10, Number(c.req.query('limit') ?? 80) || 80))
@@ -69,9 +60,7 @@ export function registerMemoryRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ threadKey, messages })
   })
 
-  app.post('/api/bots/:id/wipe', async (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('POST', '/api/bots/:id/wipe', async (c, bot) => {
     const parsed = WipeSchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success || parsed.data.confirm !== bot.config.id) {
       return c.json({ error: `请传入 { confirm: "${bot.config.id}" } 确认清空` }, 400)

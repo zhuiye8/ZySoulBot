@@ -17,6 +17,17 @@ export class SoulError extends Error {
   }
 }
 
+/** Text bubbles confirmed by the transport before a later bubble failed. */
+export class PartialTextDeliveryError extends Error {
+  readonly confirmedText: string
+
+  constructor(confirmedText: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'PartialTextDeliveryError'
+    this.confirmedText = confirmedText
+  }
+}
+
 export function classifyHttp(status: number, body = ''): ErrorKind {
   if (status === 401 || status === 403) return 'auth'
   if (status === 429) return 'ratelimit'

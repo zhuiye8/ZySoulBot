@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Music2,
@@ -9,6 +9,8 @@ import {
   Volume2,
   FileText,
 } from 'lucide-react'
+import { FilterGroup, LabeledInput } from '../components/ListControls.tsx'
+import { useViewLoad, useDeleteItem, useViewTab, type TabViewProps, useAction } from '../lib/view-state.ts'
 import { api } from '../lib/api.ts'
 import type { StickerItem, WorkItem } from '../lib/api.ts'
 import {
@@ -18,13 +20,11 @@ import {
   Dropzone,
   EmptyState,
   ErrorState,
-  FilterChip,
   UnderlineTabs,
+  SkeletonBars,
   useDelayedLoading,
 } from '../components/ui.tsx'
-import type { BadgeTone } from '../components/ui.tsx'
-
-const EMOTIONS = ['all', 'praised', 'affection', 'humor', 'curiosity', 'annoyed', 'hurt', 'sadness', 'uneasy', 'guilty', 'boredom', 'rejected', 'conflict', 'neutral'] as const
+import { workStatusLabels } from '../lib/work-status.ts'
 
 const EMOTION_LABEL: Record<string, string> = {
   all: '全部',
@@ -64,28 +64,11 @@ const WORK_KIND_LABEL: Record<WorkItem['kind'], string> = {
   image: '画作',
 }
 
-const WORK_STATUS_META: Record<string, { label: string; tone: BadgeTone }> = {
-  ready: { label: '已完成', tone: 'ok' },
-  generating: { label: '制作中', tone: 'info' },
-  draft: { label: '草稿', tone: 'neutral' },
-  failed: { label: '失败', tone: 'danger' },
-}
-
 export type WorksTab = 'songs' | 'stickers' | 'tts'
 
-export function WorksView({
-  botId,
-  initialTab,
-  onTabChange,
-}: {
-  botId: string
-  initialTab?: string
-  onTabChange?: (tab: WorksTab) => void
-}) {
+export function WorksView({ botId, initialTab, onTabChange }: TabViewProps<WorksTab>) {
   const validTab: WorksTab = initialTab === 'stickers' || initialTab === 'tts' ? initialTab : 'songs'
-  const [tab, setTab] = useState<WorksTab>(validTab)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [tab, switchTab] = useViewTab(validTab, onTabChange)
 
   const [works, setWorks] = useState<WorkItem[]>([])
   const [hasSinging, setHasSinging] = useState(false)
@@ -96,9 +79,10 @@ export function WorksView({
 
   const [stickers, setStickers] = useState<StickerItem[]>([])
   const [filterEmotion, setFilterEmotion] = useState<string>('all')
-  const [uploading, setUploading] = useState(false)
-  const [deleteStickerTarget, setDeleteStickerTarget] = useState<StickerItem | null>(null)
-  const [deletingSticker, setDeletingSticker] = useState(false)
+  const deletion = useDeleteItem(async (item: StickerItem) => {
+    await api.deleteSticker(botId, item.key)
+    setStickers((prev) => prev.filter((entry) => entry.key !== item.key))
+  }, '已删除这张表情包')
 
   const [ttsText, setTtsText] = useState('你好呀，今天过得怎么样？')
   const [ttsEmotion, setTtsEmotion] = useState<string>('neutral')
@@ -106,41 +90,19 @@ export function WorksView({
   const [ttsLoading, setTtsLoading] = useState(false)
   const [ttsError, setTtsError] = useState('')
   const ttsInputRef = useRef<HTMLInputElement | null>(null)
-  const showSkeleton = useDelayedLoading(loading && works.length === 0 && stickers.length === 0, 180)
 
-  useEffect(() => {
-    setTab(validTab)
-  }, [validTab])
-
-  const switchTab = (next: WorksTab) => {
-    setTab(next)
-    onTabChange?.(next)
-  }
-
-  const loadAll = async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const [w, s] = await Promise.all([api.works(botId), api.stickers(botId)])
-      setWorks(w.works)
-      setHasSinging(w.hasSinging)
-      setHasTts(w.hasTts)
-      setActiveWork((prev) => prev ?? w.works[0] ?? null)
-      setStickers(s.items)
-    } catch (e) {
-      const msg = (e as Error).message
-      setError(msg)
-      toast.error(msg)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
+  const { loading, error, reload } = useViewLoad(botId, async () => {
+    const [w, s] = await Promise.all([api.works(botId), api.stickers(botId)])
+    setWorks(w.works)
+    setHasSinging(w.hasSinging)
+    setHasTts(w.hasTts)
+    setActiveWork((prev) => prev ?? w.works[0] ?? null)
+    setStickers(s.items)
+  }, () => {
     setActiveWork(null)
     setPlaying(false)
-    void loadAll()
-  }, [botId])
+  })
+  const showSkeleton = useDelayedLoading(loading && works.length === 0 && stickers.length === 0)
 
   const togglePlay = (work: WorkItem) => {
     if (!work.hasAudio) return
@@ -156,36 +118,14 @@ export function WorksView({
     void audio.play().then(() => setPlaying(true)).catch((e) => toast.error((e as Error).message))
   }
 
-  const handleUploadSticker = async (file: File) => {
-    setUploading(true)
-    try {
-      const form = new FormData()
-      form.append('file', file)
-      form.append('autoTag', 'true')
-      const res = await api.uploadSticker(botId, form)
-      setStickers((prev) => [...prev, res.sticker])
-      toast.success(`上传成功，已识别情绪：${res.sticker.emotions.join('、')}`)
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  const confirmDeleteSticker = async () => {
-    if (!deleteStickerTarget) return
-    setDeletingSticker(true)
-    try {
-      await api.deleteSticker(botId, deleteStickerTarget.key)
-      setStickers((prev) => prev.filter((s) => s.key !== deleteStickerTarget.key))
-      setDeleteStickerTarget(null)
-      toast.success('已删除这张表情包')
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setDeletingSticker(false)
-    }
-  }
+  const [uploading, handleUploadSticker] = useAction(async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('autoTag', 'true')
+    const res = await api.uploadSticker(botId, form)
+    setStickers((prev) => [...prev, res.sticker])
+    toast.success(`上传成功，已识别情绪：${res.sticker.emotions.join('、')}`)
+  })
 
   const runTtsPreview = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -235,13 +175,10 @@ export function WorksView({
         ]}
       />
 
-      {error && <ErrorState title="无法加载作品与图库" message={error} onRetry={() => { void loadAll() }} />}
+      {error && <ErrorState title="无法加载作品与图库" message={error} onRetry={reload} />}
 
       {showSkeleton && (
-        <div className="ui-panel p-6 space-y-3">
-          <div className="ui-skeleton h-5 w-40" />
-          <div className="ui-skeleton h-28 w-full" />
-        </div>
+        <SkeletonBars className="ui-panel p-6 space-y-3" bars={['h-5 w-40', 'h-28 w-full']} />
       )}
 
       {/* 1) 作品与歌单（歌曲 / 诗作 / 笔记统一主从浏览） */}
@@ -249,9 +186,8 @@ export function WorksView({
         <section className="ui-panel overflow-hidden">
           <div
             className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-2"
-            style={{ borderColor: 'var(--gray-6)' }}
           >
-            <h2 className="text-[15px] font-semibold">作品集与歌单</h2>
+            <h2 className="panel-title">作品集与歌单</h2>
             <Badge tone={hasSinging ? 'ok' : 'neutral'}>
               {hasSinging ? 'Mureka 唱歌已接入' : '未配置 Mureka 唱歌'}
             </Badge>
@@ -266,12 +202,10 @@ export function WorksView({
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[420px]">
               <aside
-                className="lg:col-span-4 border-b lg:border-b-0 lg:border-r divide-y max-h-[480px] overflow-y-auto"
-                style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--gray-6)' }}
+                className="lg:col-span-4 border-b lg:border-b-0 lg:border-r divide-y max-h-[480px] overflow-y-auto bg-inset border-hairline"
               >
                 {works.map((w) => {
                   const isActive = activeWork?.id === w.id
-                  const st = WORK_STATUS_META[w.status] ?? { label: w.status, tone: 'neutral' as BadgeTone }
                   return (
                     <div
                       key={w.id}
@@ -292,14 +226,13 @@ export function WorksView({
                             《{w.title}》
                           </span>
                           <span
-                            className="text-[11px] px-1.5 py-0.25 rounded shrink-0"
-                            style={{ backgroundColor: 'var(--gray-3)', color: 'var(--gray-11)' }}
+                            className="text-[11px] px-1.5 py-0.25 rounded shrink-0 bg-wash text-muted"
                           >
                             {WORK_KIND_LABEL[w.kind] ?? w.kind}
                           </span>
                         </div>
-                        <div className="text-[11px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
-                          {w.createdAt.slice(0, 16)} · {st.label}
+                        <div className="text-[11px] font-mono-num text-muted">
+                          {w.createdAt.slice(0, 16)} · {workStatusLabels[w.status] ?? w.status}
                         </div>
                       </button>
 
@@ -322,14 +255,14 @@ export function WorksView({
               <article className="lg:col-span-8 p-6 max-h-[480px] overflow-y-auto">
                 {activeWork ? (
                   <div className="max-w-[65ch] space-y-4">
-                    <header className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
+                    <header className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
                           <h3 className="text-[18px] font-semibold">《{activeWork.title}》</h3>
                           <Badge tone="neutral">{WORK_KIND_LABEL[activeWork.kind] ?? activeWork.kind}</Badge>
                         </div>
                         {activeWork.moodNote && (
-                          <p className="text-[13px] font-voice" style={{ color: 'var(--gray-11)' }}>
+                          <p className="text-[13px] font-voice text-muted">
                             {activeWork.moodNote}
                           </p>
                         )}
@@ -341,7 +274,7 @@ export function WorksView({
                         </Button>
                       )}
                     </header>
-                    <pre className="font-voice text-[15px] leading-[1.85] whitespace-pre-wrap m-0" style={{ color: 'var(--gray-12)' }}>
+                    <pre className="font-voice text-[15px] leading-[1.85] whitespace-pre-wrap m-0 text-ink">
                       {activeWork.content}
                     </pre>
                   </div>
@@ -359,12 +292,12 @@ export function WorksView({
         <section className="ui-panel p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-[15px] font-semibold">表情包图库</h2>
-              <p className="text-[12px] mt-0.5" style={{ color: 'var(--gray-11)' }}>
+              <h2 className="panel-title">表情包图库</h2>
+              <p className="text-[12px] mt-0.5 text-muted">
                 上传图片后会自动识别适用情绪，聊天时按当下心情自然选用。
               </p>
             </div>
-            <span className="font-mono-num text-[12px]" style={{ color: 'var(--gray-11)' }}>
+            <span className="font-mono-num text-[12px] text-muted">
               共 {stickers.length}&nbsp;张
             </span>
           </div>
@@ -377,17 +310,9 @@ export function WorksView({
             hint="支持 PNG、JPEG、WebP、GIF 格式，上传后即时生效"
           />
 
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="按情绪筛选表情包">
-            {EMOTIONS.map((em) => (
-              <FilterChip
-                key={em}
-                pressed={filterEmotion === em}
-                onClick={() => setFilterEmotion(em)}
-              >
-                {EMOTION_LABEL[em] ?? em}
-              </FilterChip>
-            ))}
-          </div>
+          <FilterGroup label="按情绪筛选表情包" value={filterEmotion} onChange={setFilterEmotion}
+            options={Object.entries(EMOTION_LABEL).map(([id, label]) => ({ id, label }))}
+          />
 
           {shownStickers.length === 0 ? (
             <EmptyState
@@ -400,7 +325,7 @@ export function WorksView({
               }
               action={
                 filterEmotion !== 'all' ? (
-                  <Button variant="secondary" size="sm" onClick={() => setFilterEmotion('all')}>
+                  <Button size="sm" onClick={() => setFilterEmotion('all')}>
                     显示全部表情
                   </Button>
                 ) : undefined
@@ -411,12 +336,10 @@ export function WorksView({
               {shownStickers.map((s) => (
                 <figure
                   key={s.key}
-                  className="rounded-[10px] border p-2.5 flex flex-col gap-2 m-0"
-                  style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--gray-6)' }}
+                  className="rounded-[10px] border p-2.5 flex flex-col gap-2 m-0 bg-inset"
                 >
                   <div
-                    className="aspect-square rounded-[6px] overflow-hidden flex items-center justify-center p-1"
-                    style={{ backgroundColor: 'var(--surface)' }}
+                    className="aspect-square rounded-[6px] overflow-hidden flex items-center justify-center p-1 bg-panel"
                   >
                     <img
                       src={`/api/bots/${encodeURIComponent(botId)}/stickers/${encodeURIComponent(s.key)}/file`}
@@ -438,13 +361,13 @@ export function WorksView({
                       </span>
                     ))}
                   </div>
-                  <figcaption className="flex items-center justify-between text-[11px] pt-1 border-t" style={{ borderColor: 'var(--gray-6)', color: 'var(--gray-11)' }}>
+                  <figcaption className="flex items-center justify-between text-[11px] pt-1 border-t text-muted">
                     <span className="font-mono-num">用过 {s.uses ?? 0}&nbsp;次</span>
                     <Button
                       variant="ghost"
                       size="icon"
                       aria-label={`删除表情包 ${s.key}`}
-                      onClick={() => setDeleteStickerTarget(s)}
+                      onClick={() => deletion.select(s)}
                       style={{ color: 'var(--danger-fg)' }}
                       className="min-w-[26px] min-h-[26px] p-1"
                     >
@@ -461,10 +384,10 @@ export function WorksView({
       {/* 3) 语音试听（情绪动态控调） */}
       {!showSkeleton && tab === 'tts' && (
         <section className="ui-panel p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b">
             <div>
-              <h2 className="text-[15px] font-semibold">语音表达试听</h2>
-              <p className="text-[12px] mt-0.5" style={{ color: 'var(--gray-11)' }}>
+              <h2 className="panel-title">语音表达试听</h2>
+              <p className="text-[12px] mt-0.5 text-muted">
                 对比不同情绪下的语速与语气指令；正式语音消息会根据当下情绪自动匹配。
               </p>
             </div>
@@ -472,57 +395,27 @@ export function WorksView({
           </div>
 
           <div className="space-y-2">
-            <div className="text-[12px] font-medium" style={{ color: 'var(--gray-11)' }}>选择情绪预设</div>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="语音情绪预设">
-              {TTS_MOOD_PRESETS.map((m) => (
-                <FilterChip
-                  key={m.id}
-                  pressed={ttsEmotion === m.id}
-                  onClick={() => setTtsEmotion(m.id)}
-                >
-                  {m.label}
-                </FilterChip>
-              ))}
-            </div>
+            <div className="text-[12px] font-medium text-muted">选择情绪预设</div>
+            <FilterGroup label="语音情绪预设" options={TTS_MOOD_PRESETS} value={ttsEmotion} onChange={setTtsEmotion} />
           </div>
 
           <form onSubmit={(e) => { void runTtsPreview(e) }} className="space-y-4" noValidate>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2 space-y-1.5">
-                <label htmlFor="tts-text" className="block text-[12px] font-medium" style={{ color: 'var(--gray-12)' }}>
-                  试听文本
-                </label>
-                <input
-                  ref={ttsInputRef}
-                  id="tts-text"
-                  type="text"
-                  value={ttsText}
-                  onChange={(e) => {
-                    setTtsText(e.target.value)
-                    if (ttsError) setTtsError('')
-                  }}
-                  placeholder="输入一句想让她念出来的话…"
-                  aria-invalid={Boolean(ttsError)}
-                  className="ui-input font-voice"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="tts-tone" className="block text-[12px] font-medium" style={{ color: 'var(--gray-12)' }}>
-                  自定义语气（可选）
-                </label>
-                <input
-                  id="tts-tone"
-                  type="text"
-                  value={ttsTone}
-                  onChange={(e) => setTtsTone(e.target.value)}
-                  placeholder="留空则按所选情绪…"
-                  className="ui-input"
-                />
-              </div>
+              <LabeledInput id="tts-text" label="试听文本" layout="sm:col-span-2 space-y-1.5"
+                type="text" ref={ttsInputRef} value={ttsText} placeholder="输入一句想让她念出来的话…"
+                className="font-voice" aria-invalid={Boolean(ttsError)}
+                onChange={(value) => {
+                  setTtsText(value)
+                  if (ttsError) setTtsError('')
+                }}
+              />
+              <LabeledInput id="tts-tone" label="自定义语气（可选）" layout="space-y-1.5"
+                type="text" value={ttsTone} onChange={setTtsTone} placeholder="留空则按所选情绪…"
+              />
             </div>
 
             {ttsError && (
-              <p role="alert" aria-live="polite" className="text-[12px]" style={{ color: 'var(--danger-fg)' }}>
+              <p role="alert" aria-live="polite" className="text-[12px] text-danger-ink">
                 {ttsError}
               </p>
             )}
@@ -538,14 +431,11 @@ export function WorksView({
       )}
 
       <AlertDialog
-        open={Boolean(deleteStickerTarget)}
+        {...deletion.dialog}
         title="删除这张表情包？"
         description="删除后该图片会立即从表情包图库移除，聊天时将不再选用。"
         confirmLabel="删除表情包"
         destructive
-        loading={deletingSticker}
-        onCancel={() => setDeleteStickerTarget(null)}
-        onConfirm={() => { void confirmDeleteSticker() }}
       />
     </div>
   )

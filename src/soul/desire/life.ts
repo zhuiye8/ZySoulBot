@@ -12,9 +12,23 @@ import type {
 import { nowLocal, timeHHMM, todayLocal } from '../../shared/time.ts'
 import { timeSlotOf } from '../body/engine.ts'
 import { MemoryEngine } from '../memory/engine.ts'
-import type { PersonaPack } from '../persona/pack.ts'
-import { estimateCostCny } from '../agent/loop.ts'
-import type { PriceTable } from '../agent/loop.ts'
+import { personaIdentity, type PersonaPack } from '../persona/pack.ts'
+import { detectIdentityBreak } from '../persona/identity-guard.ts'
+import { completePrompt, parsePromptObject } from '../agent/model.ts'
+import type { PriceTable } from '../agent/model.ts'
+import { BudgetDeferredError, type BudgetGuard } from '../governance/budget.ts'
+
+interface LifeModelDeps {
+  model: ChatModel
+  store: SoulStore
+  persona: PersonaPack
+  priceTable?: PriceTable
+  budgetGuard?: BudgetGuard
+}
+
+export function canContactProactively(userId: string, allowlist: readonly string[]): boolean {
+  return Boolean(userId) && (allowlist.length === 0 || allowlist.includes(userId))
+}
 
 export interface LifeMotive {
   kind: 'promise' | 'missing' | 'social_desire' | 'clear_air' | 'make_amends'
@@ -91,6 +105,7 @@ export function collectSocialMotives(opts: {
     }>
   }>
   socialDesires: DesireRecord[]
+  allowlist?: readonly string[]
 }): LifeMotive[] {
   const out: LifeMotive[] = []
   const byId = new Map(opts.people.map((p) => [p.userId, p]))
@@ -203,7 +218,7 @@ export function collectSocialMotives(opts: {
     })
   }
 
-  return out.sort((a, b) => b.weight - a.weight)
+  return out.filter((m) => canContactProactively(m.userId, opts.allowlist ?? [])).sort((a, b) => b.weight - a.weight)
 }
 
 // ── 2) 状态连续骰子（纯代码可审计，含真实精力因子）─────────────────────
@@ -292,7 +307,7 @@ const LifeDecisionSchema = z.object({
 })
 
 export async function decideLifeAction(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   inp: {
     traceId: string
     now: Date
@@ -304,7 +319,7 @@ export async function decideLifeAction(
   },
   signal?: AbortSignal,
 ): Promise<LifeChoice> {
-  const system = `你就是${deps.persona.name}。${deps.persona.summary || deps.persona.identity.slice(0, 120)}
+  const system = `${personaIdentity(deps.persona)}
 现在是 ${timeHHMM(inp.now)}。下面是你此刻的状态、可以做的日常活动、心里的事和想做的念头。
 想做什么由你自己决定，什么都不做（nothing）完全正常。只输出严格 JSON，不要其他文字。`
 
@@ -340,28 +355,17 @@ ${inp.currentActivity ? '- 接着做手上这件事 → {"do":"stay"}\n' : ''}- 
 - 现在就去推进心里那个念头 → {"do":"pursue_desire","id":"念头编号"}`
 
   try {
-    const res = await deps.model.complete({
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-      reasoningEffort: 'low',
+    const content = await completePrompt(deps.model, deps.store, {
+      scene: 'life',
+      system,
+      user,
       temperature: 0.7,
       signal,
+      priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
-    deps.store.recordTokens({
-      scene: 'life',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
-    const m = res.content.match(/\{[\s\S]*\}/)
-    if (!m) return { kind: 'nothing' }
-    const parsed = LifeDecisionSchema.safeParse(JSON.parse(m[0]))
-    if (!parsed.success) return { kind: 'nothing' }
+    const parsed = parsePromptObject(content, LifeDecisionSchema)
+    if (!parsed?.success) return { kind: 'nothing' }
 
     const d = parsed.data
     if (d.do === 'stay' && inp.currentActivity) return { kind: 'stay' }
@@ -377,6 +381,7 @@ ${inp.currentActivity ? '- 接着做手上这件事 → {"do":"stay"}\n' : ''}- 
     }
     return { kind: 'nothing' }
   } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     deps.store.logTrace({
       traceId: inp.traceId,
       event: 'life_decide_error',
@@ -398,43 +403,32 @@ export function stripStageDirections(text: string): string {
 
 // ── 5) 活动思绪 & 自然主动措辞 ───────────────────────────────────────
 export async function composeActivityThinking(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   inp: { def: ActivityDef; bodyFacts: string },
   signal?: AbortSignal,
 ): Promise<string> {
   try {
-    const res = await deps.model.complete({
-      messages: [
-        {
-          role: 'system',
-          content: `你就是${deps.persona.name}。${deps.persona.identity.slice(0, 800)}
+    const content = await completePrompt(deps.model, deps.store, {
+      scene: 'life',
+      system: `${personaIdentity(deps.persona)}
 你正在${inp.def.place}，${inp.def.label}。这是一个人的时候，没人看着你。
 只用一句话写出你心里此刻冒出来的念头（≤60字）：直接写心声，不要用括号写动作旁白，也不要套用「A和B不是一回事」这类抽象哲理句。`,
-        },
-        { role: 'user', content: `此刻状态：\n${inp.bodyFacts}` },
-      ],
-      reasoningEffort: 'low',
+      user: `此刻状态：\n${inp.bodyFacts}`,
       temperature: 0.85,
       signal,
+      priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
-    deps.store.recordTokens({
-      scene: 'life',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
-    const cleaned = stripStageDirections(res.content.trim().replace(/^["'「]|["'」]$/g, ''))
-    return cleaned.slice(0, 100)
-  } catch {
+    const cleaned = stripStageDirections(content.trim().replace(/^["'「]|["'」]$/g, ''))
+    return detectIdentityBreak(cleaned, deps.persona) ? '' : cleaned.slice(0, 100)
+  } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     return ''
   }
 }
 
 export async function composeOutreach(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   inp: { traceId: string; purpose: string; relationFacts: string; memoryFacts: string; bodyFacts: string; recentLife?: string; now?: Date },
   signal?: AbortSignal,
 ): Promise<string | null> {
@@ -442,12 +436,12 @@ export async function composeOutreach(
   const slotLabel = SLOT_LABEL[timeSlotOf(now)] ?? ''
   const greetings = deps.persona.greeting.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean)
   const anchor = greetings.length > 0 ? greetings[Math.floor(Math.random() * greetings.length)]! : ''
-  const system = `你就是${deps.persona.name}。${deps.persona.identity.slice(0, 1000)}
+  const system = `${deps.persona.staticSystemPrompt}
 现在时间是 ${nowLocal(now)}（${slotLabel}）。你想主动给对方发一条 QQ 消息（不是回复，是你先开口）。
 要点：
 - 分清「现在是${slotLabel} ${timeHHMM(now)}」和「以前聊天时的时间」，不要把半夜的旧话题说成此刻是深夜。
 - 如果只是好久没聊，优先顺手分享一件你最近刚做过的小事或刚看到的东西来自然搭话，不要干巴巴重复上次没聊完的旧问题。
-- 口语简短轻快（1–2 句），不用破折号「——」，不用「我这边……所以今天想再问问你」这类书面回访腔。`
+- 用自己平常对这个人说话的口吻，把这次想说的事说清就好。`
   const user = [
     `现在时间：${nowLocal(now)}（${slotLabel}）`,
     `缘由：${inp.purpose}`,
@@ -459,28 +453,20 @@ export async function composeOutreach(
   ].join('\n\n')
 
   try {
-    const res = await deps.model.complete({
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-      reasoningEffort: 'low',
+    const content = await completePrompt(deps.model, deps.store, {
+      scene: 'outreach',
+      system,
+      user,
       temperature: 0.8,
       signal,
+      priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
-    deps.store.recordTokens({
-      scene: 'outreach',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
-    const text = res.content.trim()
-    if (!text || looksTruncated(text)) return null
+    const text = content.trim()
+    if (!text || looksTruncated(text) || detectIdentityBreak(text, deps.persona)) return null
     return text
   } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     deps.store.logTrace({
       traceId: inp.traceId,
       event: 'outreach_compose_error',
@@ -508,45 +494,33 @@ const ReflectSchema = z.object({
 })
 
 export async function reflectOnToday(
-  deps: { model: ChatModel; store: SoulStore; persona: PersonaPack; priceTable?: PriceTable },
+  deps: LifeModelDeps,
   opts: { traceId: string; now?: Date; signal?: AbortSignal },
 ): Promise<number> {
   const now = opts.now ?? new Date()
   const day = todayLocal(now)
-  const todays = deps.store.recentMemories(40).filter((m) => m.createdAt.startsWith(day) && m.kind !== 'insight')
+  const todays = deps.store.recentMemories(40)
+    .filter((m) => m.createdAt.startsWith(day) && m.kind !== 'insight' && !detectIdentityBreak(m.text, deps.persona))
   if (todays.length < 2) return 0
 
   try {
-    const res = await deps.model.complete({
-      messages: [
-        {
-          role: 'system',
-          content: `你是${deps.persona.name}。睡前安静回顾今天记下的事，提炼 0–2 条你真正想明白的小感悟（用第一人称，不是流水账总结；没什么悟出来就给空数组）。只输出 JSON：{"insights":["..."]}`,
-        },
-        { role: 'user', content: todays.map((m) => `- ${m.text}`).join('\n') },
-      ],
-      reasoningEffort: 'low',
+    const content = await completePrompt(deps.model, deps.store, {
+      scene: 'reflect',
+      system: `${personaIdentity(deps.persona)}\n睡前安静回顾今天记下的事，提炼 0–2 条你真正想明白的小感悟（用第一人称，不是流水账总结；没什么悟出来就给空数组）。只输出 JSON：{"insights":["..."]}`,
+      user: todays.map((m) => `- ${m.text}`).join('\n'),
       temperature: 0.6,
       signal: opts.signal,
+      priceTable: deps.priceTable,
+      budgetGuard: deps.budgetGuard,
     })
-    deps.store.recordTokens({
-      scene: 'reflect',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
-    const m = res.content.match(/\{[\s\S]*\}/)
-    if (!m) return 0
-    const parsed = ReflectSchema.safeParse(JSON.parse(m[0]))
-    if (!parsed.success) return 0
+    const parsed = parsePromptObject(content, ReflectSchema)
+    if (!parsed?.success) return 0
 
     // P1-MEM-01：睡前反思统一走 MemoryEngine.remember，受 L2_internal tier 封顶（season）与 3-gram 去重保护
     const memory = new MemoryEngine(deps.store)
     let added = 0
     for (const text of parsed.data.insights) {
+      if (detectIdentityBreak(text, deps.persona)) continue
       const saved = memory.remember({
         kind: 'insight',
         text,
@@ -568,6 +542,7 @@ export async function reflectOnToday(
     }
     return added
   } catch (e) {
+    if (e instanceof BudgetDeferredError) throw e
     deps.store.logTrace({
       traceId: opts.traceId,
       event: 'reflect_error',

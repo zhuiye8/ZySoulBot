@@ -5,7 +5,7 @@
 // - react_message : 给对方刚发的消息贴一个小表情回应
 // - poke_user     : 轻轻戳一戳对方
 // - sing_song     : 提交 Mureka 异步唱歌任务并记入 works 表，绝不阻塞当前对话
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { EMOTION_KINDS } from '../shared/ports.ts'
@@ -17,17 +17,21 @@ import type {
   ToolRunContext,
   TransportPort,
   TtsPort,
+  WorkRecord,
 } from '../shared/ports.ts'
+import { SerialQueue } from '../shared/serial-queue.ts'
 import { nowLocal } from '../shared/time.ts'
 import type { BodyEngine } from '../soul/body/engine.ts'
 import type { RelationEngine } from '../soul/relation/engine.ts'
 import type { StickerLibrary } from '../soul/expression/stickers.ts'
-import type { InMemoryToolRegistry } from './registry.ts'
+import { detectIdentityBreak, type IdentitySubject } from '../soul/persona/identity-guard.ts'
+import { toolSpec, type InMemoryToolRegistry } from './registry.ts'
 
 export interface ExpressionToolsDeps {
   store: SoulStore
   relations: RelationEngine
   body?: BodyEngine
+  persona?: IdentitySubject
   getTransport: () => TransportPort | null
   tts?: TtsPort | null
   singing?: SingingPort | null
@@ -81,14 +85,35 @@ const ReactArgsSchema = z.object({
   emoji_id: z.string().min(1).max(16).default('76'), // QQ 常用小表情 ID（76=赞，66=爱心，181=戳一戳等）
 })
 
+function songWorkId(ctx: ToolRunContext): string {
+  const source = ctx.pendingReplyId !== undefined ? ['pending', ctx.pendingReplyId] : ctx.messageId ? ['message', ctx.messageId] : null
+  if (ctx.solo || !source) return `song_${randomUUID().slice(0, 10)}`
+  const operation = [ctx.botId, ctx.threadKey, ctx.userId, ...source, ctx.toolOrdinal ?? 1]
+  return `song_${createHash('sha256').update(JSON.stringify(operation)).digest('hex').slice(0, 32)}`
+}
+
+function existingSongReply(work: WorkRecord): string {
+  const title = `《${work.title}》`
+  switch (work.status) {
+    case 'generating': return `${title}已经开始录了，录好就发来。`
+    case 'ready_undelivered': return `${title}录好了，还在等着发给你。`
+    case 'ready': return `${title}的录音已经发过来了。`
+    case 'failed_undelivered':
+    case 'failed': return `${title}这次没录成。`
+    case 'draft': return `${title}还在准备。`
+  }
+}
+
 const SingSongArgsSchema = z.object({
   title: z.string().min(1).max(40),
   lyrics: z.string().min(8).max(1200),
   style: z.string().max(160).optional(),
   mood_note: z.string().max(120).optional(),
+  reply_on_accept: z.string().trim().min(1).max(80).optional().catch(undefined),
 })
 
 export function registerExpressionTools(registry: InMemoryToolRegistry, deps: ExpressionToolsDeps): void {
+  const breaksIdentity = (text: string): boolean => Boolean(deps.persona && detectIdentityBreak(text, deps.persona))
   const lastVoiceAt = new Map<string, number>()
   const lastActAt = new Map<string, number>()
   const voiceCooldownMs = deps.voiceCooldownMs ?? 45_000
@@ -99,19 +124,11 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
     const tts = deps.tts
     registry.register({
       layer: 'express',
-      spec: {
-        name: 'send_voice',
-        description: '把你想说的一段简短的话合成语音条发给对方（会随你的情绪自然改变语速和语调，别每句都发）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            text: { type: 'string', description: '要念出来的纯口语文本（不要带括号动作或颜文字，≤200字）' },
-            emotion: { type: 'string', enum: [...EMOTION_KINDS], description: '可选：说这句话时的真实情绪（如 conflict/annoyed/hurt/praised/curiosity/neutral）' },
-            tone: { type: 'string', description: '可选：简短语气提示（如「语气冷淡地说」「带着笑意轻快地说」，≤24字）' },
-          },
-          required: ['text'],
-        },
-      },
+      spec: toolSpec('send_voice', '把你想说的一段简短的话合成语音条发给对方（会随你的情绪自然改变语速和语调，别每句都发）。', {
+        text: '要念出来的纯口语文本（不要带括号动作或颜文字，≤200字）',
+        emotion: { type: 'string', enum: [...EMOTION_KINDS], description: '可选：说这句话时的真实情绪（如 conflict/annoyed/hurt/praised/curiosity/neutral）' },
+        tone: '可选：简短语气提示（如「语气冷淡地说」「带着笑意轻快地说」，≤24字）',
+      }, ['text']),
       async execute(rawArgs, ctx) {
         const parsed = SendVoiceArgsSchema.safeParse(rawArgs)
         if (!parsed.success) return { output: '参数无效：请提供要念出的 text。', isError: true }
@@ -127,6 +144,7 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
 
         const clean = parsed.data.text.replace(/[（(][^）)]{0,24}[）)]/g, '').trim()
         if (!clean) return { output: '去掉括号动作后文本为空，请改用打字。', isError: true }
+        if (breaksIdentity(clean)) return { output: '用自己的口吻换一句再念吧。', isError: true }
 
         const inferred = inferVoiceEmotion(deps.store, deps.body, ctx.now)
         const emotion = parsed.data.emotion ?? inferred.emotion
@@ -164,25 +182,17 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
     const stickers = deps.stickers
     registry.register({
       layer: 'express',
-      spec: {
-        name: 'send_sticker',
-        description: '按当下情绪从自己的表情包里挑一张发出去（情绪合适时偶尔用，宁缺毋滥）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            emotion: {
-              type: 'string',
-              enum: [...EMOTION_KINDS],
-              description: '要表达的情绪类型',
-            },
-            force: {
-              type: 'boolean',
-              description: '对方明确要你发表情包时设 true',
-            },
-          },
-          required: ['emotion'],
+      spec: toolSpec('send_sticker', '按当下情绪从自己的表情包里挑一张发出去（情绪合适时偶尔用，宁缺毋滥）。', {
+        emotion: {
+          type: 'string',
+          enum: [...EMOTION_KINDS],
+          description: '要表达的情绪类型',
         },
-      },
+        force: {
+          type: 'boolean',
+          description: '对方明确要你发表情包时设 true',
+        },
+      }, ['emotion']),
       async execute(rawArgs, ctx) {
         const parsed = SendStickerArgsSchema.safeParse(rawArgs)
         if (!parsed.success) return { output: '参数无效：请指定受控情绪 emotion。', isError: true }
@@ -219,19 +229,9 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
   // 3) 轻动作：贴表情回应 / 戳一戳（依赖 TransportPort.act）
   registry.register({
     layer: 'express',
-    spec: {
-      name: 'react_message',
-      description: '给对方刚才那条消息贴一个小表情回应（轻互动，不必多说话）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          emoji_id: {
-            type: 'string',
-            description: 'QQ 表情 ID，例如 76(赞)、66(爱心)、128076(OK)、10024(闪亮)',
-          },
-        },
-      },
-    },
+    spec: toolSpec('react_message', '给对方刚才那条消息贴一个小表情回应（轻互动，不必多说话）。', {
+      emoji_id: 'QQ 表情 ID，例如 76(赞)、66(爱心)、128076(OK)、10024(闪亮)',
+    }),
     async execute(rawArgs, ctx) {
       const parsed = ReactArgsSchema.safeParse(rawArgs ?? {})
       if (!parsed.success) return { output: 'emoji_id 参数无效', isError: true }
@@ -256,11 +256,7 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
 
   registry.register({
     layer: 'express',
-    spec: {
-      name: 'poke_user',
-      description: '轻轻戳一戳对方（俏皮或喊对方注意时偶尔用）。',
-      parameters: { type: 'object', properties: {} },
-    },
+    spec: toolSpec('poke_user', '轻轻戳一戳对方（俏皮或喊对方注意时偶尔用）。'),
     async execute(_rawArgs, ctx) {
       const target = targetFromCtx(ctx)
       const transport = deps.getTransport()
@@ -285,72 +281,88 @@ export function registerExpressionTools(registry: InMemoryToolRegistry, deps: Ex
   // 4) 异步唱歌：仅在配置了 Mureka SingingPort 时注册
   if (deps.singing) {
     const singing = deps.singing
+    const submissions = new SerialQueue()
     registry.register({
       layer: 'express',
-      spec: {
-        name: 'sing_song',
-        description: '自己填词并哼唱一首歌（异步合成约需半分钟到一分钟；提交后会立即返回，做好后系统会自动把歌声送给对方）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            title: { type: 'string', description: '这首歌的小标题（≤20字）' },
-            lyrics: { type: 'string', description: '你自己写的完整歌词，可用 [Verse] [Chorus] 分段' },
-            style: { type: 'string', description: '曲风提示词（英文更稳，如 gentle acoustic folk, kalimba, lullaby, soft female vocal）' },
-            mood_note: { type: 'string', description: '写这首歌时心里的念头或寄语' },
-          },
-          required: ['title', 'lyrics'],
-        },
-      },
+      spec: toolSpec('sing_song', '自己填词并哼唱一首歌（异步合成约需半分钟到一分钟；提交后会立即返回，做好后系统会自动把歌声送给对方）。', {
+        title: '这首歌的小标题（≤20字）',
+        lyrics: '你自己写的完整歌词，可用 [Verse] [Chorus] 分段',
+        style: '曲风提示词（英文更稳，如 gentle acoustic folk, kalimba, lullaby, soft female vocal）',
+        mood_note: '写这首歌时心里的念头或寄语',
+        reply_on_accept: '如果点歌是本轮最后一件事，写一句你会发给对方的简短接话（≤80字，普通文本）。只有提交成功才会发送。此刻刚接下歌，尚无人听到成品。对方还有其他问题或任务时请省略此项，稍后一起答复。',
+      }, ['title', 'lyrics']),
       async execute(rawArgs, ctx) {
         const parsed = SingSongArgsSchema.safeParse(rawArgs)
         if (!parsed.success) return { output: '参数无效：请提供歌名 title 与完整歌词 lyrics。', isError: true }
-
-        // 防止同时提交多首正在生成的歌
-        const generating = deps.store.listWorks('song', 10).filter((w) => w.status === 'generating')
-        if (generating.length >= 2) {
-          return { output: `手头已经有 ${generating.length} 首歌正在哼着还没录完，等它们好了再唱下一首吧。` }
+        if ([parsed.data.title, parsed.data.lyrics, parsed.data.mood_note ?? ''].some(breaksIdentity)) {
+          return { output: '换成贴合自己见闻的歌名和歌词再唱吧。', isError: true }
         }
+        // Reject silent formatting or wording that claims the recording was already delivered.
+        const draft = parsed.data.reply_on_accept
+        const usableDraft = draft && /\p{L}/u.test(draft) && !/[\r\n<>\[\]`]/.test(draft) && !breaksIdentity(draft)
+          && !/(?:录好|唱完|录完|做好|发出|发给你|发过去)[了啦咯]|已经.{0,4}(?:录好|发给|发出)|请查收/.test(draft)
+        const ack = usableDraft ? draft : `好，我来唱《${parsed.data.title}》。`
+        const chatReply = (text: string) => ctx.solo ? undefined : { text, completesRequest: Boolean(draft) }
 
-        try {
-          const { taskId } = await singing.createSong({
-            title: parsed.data.title,
-            lyrics: parsed.data.lyrics,
-            style: parsed.data.style,
-            vocalId: deps.defaultVocalId,
-            signal: ctx.signal,
-          })
-          const workId = `song_${randomUUID().slice(0, 10)}`
-          deps.store.upsertWork({
-            id: workId,
-            kind: 'song',
-            title: parsed.data.title,
-            content: parsed.data.lyrics,
-            mediaPath: null,
-            status: 'generating',
-            externalTaskId: taskId,
-            forUser: ctx.solo ? null : ctx.userId,
-            moodNote: parsed.data.mood_note ?? (ctx.isGroup ? ctx.threadKey : null),
-            createdAt: nowLocal(ctx.now),
-          })
-          deps.store.logTrace({
-            traceId: 'sing',
-            event: 'song_submitted',
-            level: 'info',
-            data: { workId, taskId, title: parsed.data.title, forUser: ctx.userId },
-          })
-          return {
-            output: `已经开始哼唱《${parsed.data.title}》了（作品号 ${workId}），大约需要一分钟录好，录完会自动发过去。你可以先自然告诉对方稍等一下。`,
-            foldSummary: `开始唱歌《${parsed.data.title}》`,
+        const workId = songWorkId(ctx)
+        return submissions.enqueue(ctx.botId, async () => {
+          const existing = deps.store.getWork(workId)
+          if (existing) {
+            const status = existingSongReply(existing)
+            return { output: status, chatReply: chatReply(status), foldSummary: `查到同一次点唱《${existing.title}》` }
           }
-        } catch (e) {
-          deps.store.logTrace({
-            traceId: 'sing',
-            event: 'song_submit_error',
-            level: 'warn',
-            data: { error: (e as Error).message.slice(0, 160) },
-          })
-          return { output: `这次起调没连上唱歌服务：${(e as Error).message.slice(0, 100)}`, isError: true }
-        }
+
+          // 防止同时提交多首正在生成的歌
+          const generating = deps.store.listWorksByStatus(['generating'], 20).filter((w) => w.kind === 'song')
+          if (generating.length >= 2) {
+            const busy = `手头已经有 ${generating.length} 首歌还没录完，等它们好了再唱下一首吧。`
+            return { output: busy, chatReply: chatReply(busy), isError: true }
+          }
+
+          try {
+            const { taskId } = await singing.createSong({
+              title: parsed.data.title,
+              lyrics: parsed.data.lyrics,
+              style: parsed.data.style,
+              vocalId: deps.defaultVocalId,
+              signal: ctx.signal,
+            })
+            deps.store.upsertWork({
+              id: workId,
+              kind: 'song',
+              title: parsed.data.title,
+              content: parsed.data.lyrics,
+              mediaPath: null,
+              status: 'generating',
+              externalTaskId: taskId,
+              forUser: ctx.solo ? null : ctx.userId,
+              deliveryThreadKey: ctx.solo ? undefined : ctx.threadKey,
+              moodNote: parsed.data.mood_note ?? null,
+              createdAt: nowLocal(ctx.now),
+            })
+            deps.store.logTrace({
+              traceId: 'sing',
+              event: 'song_submitted',
+              level: 'info',
+              data: { workId, taskId, title: parsed.data.title, forUser: ctx.userId },
+            })
+            return {
+              output: `《${parsed.data.title}》已受理（作品号 ${workId}），成品会另发。用一句自己的话接住点歌；若还有别的问题，一并回答。`,
+              chatReply: chatReply(ack),
+              foldSummary: `开始唱歌《${parsed.data.title}》`,
+              artifact: { kind: 'work', id: workId },
+            }
+          } catch (e) {
+            deps.store.logTrace({
+              traceId: 'sing',
+              event: 'song_submit_error',
+              level: 'warn',
+              data: { error: (e as Error).message.slice(0, 160) },
+            })
+            const failed = `《${parsed.data.title}》这次没拿到录制确认。`
+            return { output: failed, chatReply: chatReply(failed), isError: true }
+          }
+        })
       },
     })
   }

@@ -34,19 +34,17 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div
           role="alert"
-          className="ui-panel p-6 space-y-3"
-          style={{ borderColor: 'var(--danger-border)' }}
+          className="ui-panel p-6 space-y-3 border-danger-border"
         >
-          <div className="flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--danger-fg)' }}>
+          <div className="flex items-center gap-2 panel-title text-danger-ink">
             <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
             页面渲染遇到异常
           </div>
-          <p className="text-[13px]" style={{ color: 'var(--gray-11)' }}>
+          <p className="text-[13px] text-muted">
             当前视图发生意外错误，你可以点击下方按钮重新渲染，或切换至其他页面。
           </p>
           <pre
-            className="text-[12px] font-mono-num p-3 rounded-[8px] overflow-x-auto m-0"
-            style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--gray-11)' }}
+            className="text-[12px] font-mono-num p-3 rounded-[8px] overflow-x-auto m-0 bg-inset text-muted"
           >
             {this.state.error.message}
           </pre>

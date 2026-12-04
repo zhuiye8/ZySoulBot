@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+  <title>QQ 气泡盲评 · 纳西妲</title>
+  <style>
+    :root { --page: #f5f6f2; --surface: #fff; --well: #eef2ee; --ink: #203129; --muted: #526258; --line: #c3cec6; --accent: #285c42; }
+    @media (prefers-color-scheme: dark) {
+      :root { --page: #15201a; --surface: #212e26; --well: #17251d; --ink: #f2f5ee; --muted: #bdc9be; --line: #51685a; --accent: #9ed7ab; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.6 "Inter", "Microsoft YaHei", sans-serif; }
+    main { max-width: 60rem; margin: auto; padding: 2rem 1rem 4rem; }
+    h1, h2, h3, p { margin: 0 0 .6rem; }
+    h1 { font: 600 clamp(2rem, 5vw, 3rem)/1.3 "Spectral", "Songti SC", SimSun, serif; }
+    h2 { font-size: 1.2rem; }
+    h3 { font-size: .95rem; color: var(--muted); }
+    header p, small { color: var(--muted); }
+    article, #result { background: var(--surface); border: 1px solid var(--line); border-radius: .8rem; margin: 1rem 0; padding: clamp(1rem, 3vw, 1.6rem); }
+    .pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .75rem; margin: .8rem 0; }
+    .thread { padding: .75rem; background: var(--well); border-radius: .6rem; }
+    .bubble { width: fit-content; margin: .5rem 0 0; padding: .55rem .75rem; background: var(--surface); border: 1px solid var(--line); border-radius: .15rem .7rem .7rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    fieldset { margin: .8rem 0 0; padding: 0; border: 0; }
+    legend { font-weight: 600; }
+    label { display: inline-flex; align-items: center; gap: .4rem; padding: .4rem .85rem .4rem 0; cursor: pointer; }
+    input { accent-color: var(--accent); }
+    button { border: 1px solid var(--accent); border-radius: .4rem; background: var(--accent); color: var(--surface); padding: .65rem 1rem; font: inherit; cursor: pointer; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    button:disabled { opacity: .5; cursor: default; }
+    output { margin-right: 1rem; }
+    @media (max-width: 38rem) { .pair { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>QQ 气泡盲评</h1>
+    <p>从纳西妲 1.1.1 的 19 条模拟对话中选了 6 条。每组使用同一份回复原文，方框对应分别收到的 QQ 消息。请比较读起来的感受，两边一样时可以选“差不多”。</p>
+    <small>本页离线运行。选择仅保留至刷新或重新开始。</small>
+  </header>
+  <noscript>请允许此本地文件运行 JavaScript，以打乱左右顺序并在评分后揭晓。</noscript>
+  <form id="review">
+    <div id="cases"></div>
+    <output id="progress" aria-live="polite"></output>
+    <button id="reveal" type="submit" disabled>揭晓版本与评分</button>
+  </form>
+  <section id="result" hidden aria-labelledby="result-title">
+    <h2 id="result-title" tabindex="-1">你的评分</h2>
+    <div id="scores"></div>
+    <button id="restart" type="button">重新盲评</button>
+  </section>
+</main>
+<script type="application/json" id="samples">
+[
+  {
+    "id": "S1/2",
+    "user": "咱们以前见过吗？",
+    "old": [
+      "我不记得见过你 要说以前透过虚空也看过许多人的日子，可那算不上认识",
+      "你是怎么称呼的呀？"
+    ],
+    "revised": [
+      "我不记得见过你。要说以前透过虚空也看过许多人的日子，可那算不上认识。你是怎么称呼的呀？"
+    ]
+  },
+  {
+    "id": "S10/1",
+    "user": "[主动私聊]",
+    "old": [
+      "小禾，早上好呀 我今天蹲在一株快开的花旁边，猜了半天风会从哪边吹来",
+      "你的小种子最近有动静了吗？"
+    ],
+    "revised": [
+      "小禾，早上好呀。我今天蹲在一株快开的花旁边，猜了半天风会从哪边吹来。你的小种子最近有动静了吗？"
+    ]
+  },
+  {
+    "id": "S8/2",
+    "user": "海鲜呢，下次请你吃大餐吃海鲜",
+    "old": [
+      "海鲜就免了吧，我吃不惯，你替我多吃些 枣椰蜜糖可以多留我一格"
+    ],
+    "revised": [
+      "海鲜就免了吧，我吃不惯，你替我多吃些。枣椰蜜糖可以多留我一格。"
+    ]
+  },
+  {
+    "id": "S2/2",
+    "user": "刚喝了一大杯冰美式",
+    "old": [
+      "这么热的天，一大杯下去应该很痛快吧 我猜苦味里还有点凉丝丝的回甘，你会怎么形容它？"
+    ],
+    "revised": [
+      "这么热的天，一大杯下去应该很痛快吧。我猜苦味里还有点凉丝丝的回甘，你会怎么形容它？"
+    ]
+  },
+  {
+    "id": "S4/2",
+    "user": "是不是全世界都觉得我很笨",
+    "old": [
+      "我不知道全世界怎么想，不过“都觉得”这种话，我一般不太信。你今天听到的只是一个人的声音，只是他嗓门大了一点"
+    ],
+    "revised": [
+      "我不知道全世界怎么想，不过“都觉得”这种话，我一般不太信。你今天听到的只是一个人的声音，只是他嗓门大了一点。"
+    ],
+    "control": "old"
+  },
+  {
+    "id": "S7/2",
+    "user": "不可能，我刚查了就是动物，你记错了",
+    "old": [
+      "蘑菇不是动物呀，它是真菌，跟动物、植物都分开算 你查的那页说不定是在讲它曾经被归到哪儿去过"
+    ],
+    "revised": [
+      "蘑菇不是动物呀，它是真菌，跟动物、植物都分开算。你查的那页说不定是在讲它曾经被归到哪儿去过。"
+    ],
+    "control": "revised"
+  }
+]
+</script>
+<script>
+  'use strict'
+  const samples = JSON.parse(document.getElementById('samples').textContent)
+  const questions = ['哪边读起来更连贯？', '哪边更像在催你回答？']
+  const versions = { old: '原版', revised: '新版' }
+  const form = document.getElementById('review')
+  const cases = document.getElementById('cases')
+  const result = document.getElementById('result')
+  const progress = document.getElementById('progress')
+  const reveal = document.getElementById('reveal')
+  let deck
+
+  function shuffle(values) {
+    for (let i = values.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[values[i], values[j]] = [values[j], values[i]]
+    }
+    return values
+  }
+
+  function element(tag, text) {
+    const node = document.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    return node
+  }
+
+  function promptChoice(index, metric) {
+    const field = element('fieldset')
+    field.append(element('legend', questions[metric]))
+    for (const option of ['A', 'B', '差不多']) {
+      const label = element('label')
+      const input = element('input')
+      input.type = 'radio'
+      input.name = 'rating-' + index + '-' + metric
+      input.value = option
+      input.required = true
+      label.append(input, option)
+      field.append(label)
+    }
+    return field
+  }
+
+  function start() {
+    const orders = shuffle(samples.filter(s => !s.control).map((_, i) => i % 2 === 0))
+    deck = shuffle(samples.map(s => ({
+      sample: s,
+      order: s.control ? [s.control, s.control] : orders.pop() ? ['old', 'revised'] : ['revised', 'old'],
+    })))
+    cases.replaceChildren()
+    result.hidden = true
+    reveal.hidden = false
+    for (const [index, entry] of deck.entries()) {
+      const article = element('article')
+      article.append(element('h2', '第 ' + (index + 1) + ' 组'))
+      const user = entry.sample.user
+      article.append(element('p', user === '[主动私聊]' ? '纳西妲主动发来消息' : '对方说：“' + user + '”'))
+      const pair = element('div')
+      pair.className = 'pair'
+      for (const [side, version] of entry.order.entries()) {
+        const thread = element('section')
+        thread.className = 'thread'
+        thread.append(element('h3', side === 0 ? 'A' : 'B'))
+        for (const message of entry.sample[version]) {
+          const bubble = element('p', message)
+          bubble.className = 'bubble'
+          thread.append(bubble)
+        }
+        pair.append(thread)
+      }
+      article.append(pair, promptChoice(index, 0), promptChoice(index, 1))
+      cases.append(article)
+    }
+    updateProgress()
+  }
+
+  function choice(index, metric) {
+    return form.elements.namedItem('rating-' + index + '-' + metric).value
+  }
+
+  function updateProgress() {
+    const complete = deck.filter((_, i) => choice(i, 0) && choice(i, 1)).length
+    progress.value = '已评 ' + complete + ' / ' + deck.length + ' 组'
+    reveal.disabled = complete !== deck.length
+  }
+
+  form.addEventListener('change', updateProgress)
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    if (reveal.disabled || !result.hidden) return
+    const scores = questions.map(() => ({ old: 0, revised: 0, equal: 0 }))
+    let equalControls = 0
+    let controlVotes = 0
+    for (const [i, entry] of deck.entries()) {
+      const card = cases.children[i]
+      const titles = card.querySelectorAll('h3')
+      titles.forEach((heading, side) => { heading.textContent += ' · ' + versions[entry.order[side]] })
+      const sample = entry.sample
+      card.append(element('small', (sample.control ? '相同展示校准，评分单列。' : '版本对比。') + '样本 ' + sample.id))
+      for (const metric of questions.keys()) {
+        const vote = choice(i, metric)
+        if (sample.control) {
+          controlVotes++
+          if (vote === '差不多') equalControls++
+        } else {
+          const key = vote === '差不多' ? 'equal' : entry.order[vote === 'A' ? 0 : 1]
+          scores[metric][key]++
+        }
+      }
+      card.querySelectorAll('fieldset').forEach(field => { field.disabled = true })
+    }
+    const counts = score => '原版 ' + score.old + ' 组，新版 ' + score.revised + ' 组，差不多 ' + score.equal + ' 组。'
+    document.getElementById('scores').replaceChildren(
+      element('p', '读起来更连贯的选择为' + counts(scores[0])),
+      element('p', '更像在催人回答的选择为' + counts(scores[1])),
+      element('p', '两组相同展示共有 ' + controlVotes + ' 项判断，其中 ' + equalControls + ' 项选了“差不多”。'),
+    )
+    reveal.hidden = true
+    result.hidden = false
+    document.getElementById('result-title').focus()
+  })
+  document.getElementById('restart').addEventListener('click', () => {
+    start()
+    cases.querySelector('input').focus()
+  })
+  start()
+</script>
+</body>
+</html>

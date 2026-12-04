@@ -36,14 +36,16 @@ export function extractText(message: OneBotSegment[] | string | undefined): stri
   return String(message ?? '').replace(/\[CQ:[^\]]*\]/g, '').trim()
 }
 
+function attachmentUrl(data: OneBotSegment['data']): string | undefined {
+  return [data?.url, data?.file].map((value) => String(value ?? '')).find((value) => /^https?:\/\//i.test(value))
+}
+
 export function extractImages(message: OneBotSegment[] | string | undefined): string[] {
   if (!Array.isArray(message)) return []
   const out: string[] = []
   for (const s of message) {
     if (s?.type !== 'image' && s?.type !== 'mface') continue
-    const rawUrl = String(s.data?.url ?? '')
-    const rawFile = String(s.data?.file ?? '')
-    const candidate = /^https?:\/\//i.test(rawUrl) ? rawUrl : (/^https?:\/\//i.test(rawFile) ? rawFile : '')
+    const candidate = attachmentUrl(s.data)
     if (candidate) out.push(candidate)
   }
   return out
@@ -80,10 +82,7 @@ export function extractRich(message: OneBotSegment[] | string | undefined, selfI
         break
       }
       case 'record': {
-        const rawUrl = str('url')
-        const rawFile = str('file')
-        const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : (/^https?:\/\//i.test(rawFile) ? rawFile : undefined)
-        out.attachments.push({ kind: 'record', url })
+        out.attachments.push({ kind: 'record', url: attachmentUrl(d) })
         notes.push('[语音]')
         break
       }
@@ -158,12 +157,9 @@ export function extractRich(message: OneBotSegment[] | string | undefined, selfI
         notes.push(`[QQ表情:${label}]`)
         break
       }
-      case 'dice': {
-        notes.push(`[掷骰子:${str('result') || '?'}]`)
-        break
-      }
+      case 'dice':
       case 'rps': {
-        notes.push(`[猜拳:${str('result') || '?'}]`)
+        notes.push(`[${s.type === 'dice' ? '掷骰子' : '猜拳'}:${str('result') || '?'}]`)
         break
       }
       case 'markdown': {

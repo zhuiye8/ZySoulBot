@@ -23,11 +23,11 @@ export const BotConfigSchema = z.object({
     users: z.array(z.string()).default([]),
     groups: z.array(z.string()).default([]),
     admins: z.array(z.string()).default([]),
-  }).default({ users: [], groups: [], admins: [] }),
+  }).default({}),
   relations: z.object({
     defaultType: z.string().default('friend'),
     identityCall: z.string().optional(),
-  }).default({ defaultType: 'friend' }),
+  }).default({}),
   proactivity: z.object({
     enabled: z.boolean().default(false),
     allowlist: z.array(z.string()).default([]),
@@ -37,20 +37,14 @@ export const BotConfigSchema = z.object({
     /** 自主造技能本机命令执行开关（默认开启，并受 allowCreate / 最小环境变量 / 输出脱敏 / 符号链接沙箱保护） */
     allowUnsafeLocalExec: z.boolean().default(true),
     credentialsPath: z.string().optional(),
-  }).default({
-    enabled: false,
-    allowlist: [],
-    exitPhrases: ['别发了', '我想安静会', '别吵', '闭嘴'],
-    autonomyBuildEnabled: true,
-    allowUnsafeLocalExec: true,
-  }),
+  }).default({}),
   budget: z.object({
-    // 自主行为（生活/联想/造能力）每日输入+输出 token 软上限，超限自动休眠，不影响陪聊
+    // 自主行为每日 token 预算，达到上限后延期后续模型调用。
     dailyAutonomousTokens: z.number().int().positive().default(120_000),
     // 对话历史按块裁剪配置：满 maxHistoryMessages 裁掉 compactDropCount 条
     maxHistoryMessages: z.number().int().min(12).default(30),
     compactDropCount: z.number().int().min(4).default(10),
-  }).default({ dailyAutonomousTokens: 120_000, maxHistoryMessages: 30, compactDropCount: 10 }),
+  }).default({}),
   traits: z.object({
     O: z.number().min(0).max(1).optional(),
     C: z.number().min(0).max(1).optional(),
@@ -131,7 +125,7 @@ export const BotConfigSchema = z.object({
     minSinceBotSpoke: z.number().int().nonnegative().default(2),
     minChars: z.number().int().nonnegative().default(3),
     chimeMin: z.number().min(0).max(1).default(0.55),
-  }).default({ enabled: true, ambient: false, judgeGapMs: 20_000, minSinceBotSpoke: 2, minChars: 3, chimeMin: 0.55 }),
+  }).default({}),
   batch: z.object({
     privateQuietMs: z.number().int().nonnegative().default(1200),
     privateMaxWaitMs: z.number().int().nonnegative().default(3500),
@@ -139,14 +133,7 @@ export const BotConfigSchema = z.object({
     groupMaxWaitMs: z.number().int().nonnegative().default(12_000),
     groupExtendMs: z.number().int().nonnegative().default(3000),
     groupMaxExtensions: z.number().int().nonnegative().default(3),
-  }).default({
-    privateQuietMs: 1200,
-    privateMaxWaitMs: 3500,
-    groupQuietMs: 2000,
-    groupMaxWaitMs: 12_000,
-    groupExtendMs: 3000,
-    groupMaxExtensions: 3,
-  }),
+  }).default({}),
 })
 
 export const ZysoulConfigSchema = z.object({

@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react'
+import { useViewLoad, useDeleteItem, useViewTab, type TabViewProps, useAction } from '../lib/view-state.ts'
 import { api } from '../lib/api.ts'
 import type { ApprovalRecord, CapabilityItem, PublicCredential } from '../lib/api.ts'
 import {
@@ -23,30 +24,20 @@ import {
   ErrorState,
   Switch,
   UnderlineTabs,
+  SkeletonBars,
   useDelayedLoading,
 } from '../components/ui.tsx'
 
 export type SoulTab = 'persona' | 'credentials' | 'skills'
 
-export function SoulView({
-  botId,
-  initialTab,
-  onTabChange,
-}: {
-  botId: string
-  initialTab?: string
-  onTabChange?: (tab: SoulTab) => void
-}) {
+export function SoulView({ botId, initialTab, onTabChange }: TabViewProps<SoulTab>) {
   const validTab: SoulTab = initialTab === 'credentials' || initialTab === 'skills' ? initialTab : 'persona'
-  const [tab, setTab] = useState<SoulTab>(validTab)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [tab, switchTab] = useViewTab(validTab, onTabChange)
 
   const [personaFiles, setPersonaFiles] = useState<Record<string, string>>({})
   const [activeFile, setActiveFile] = useState('identity.md')
   const [draft, setDraft] = useState('')
   const [promptChars, setPromptChars] = useState(0)
-  const [saving, setSaving] = useState(false)
   const [pendingSwitchFile, setPendingSwitchFile] = useState<string | null>(null)
 
   const [capabilities, setCapabilities] = useState<CapabilityItem[]>([])
@@ -54,17 +45,13 @@ export function SoulView({
   const [credDrafts, setCredDrafts] = useState<Record<string, Record<string, string>>>({})
   const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({})
   const [savingCred, setSavingCred] = useState<string | null>(null)
-  const [deleteCredTarget, setDeleteCredTarget] = useState<PublicCredential | null>(null)
-  const [deletingCred, setDeletingCred] = useState(false)
+  const deletion = useDeleteItem(async (item: PublicCredential) => {
+    await api.deleteCredential(botId, item.name)
+    setCredentials((prev) => prev.filter((entry) => entry.name !== item.name))
+  }, '已移除该外部凭证')
   const [pendingApproval, setPendingApproval] = useState<ApprovalRecord | null>(null)
-  const [approvalBusy, setApprovalBusy] = useState(false)
 
   const isDirty = (personaFiles[activeFile] ?? '') !== draft
-  const showSkeleton = useDelayedLoading(loading && Object.keys(personaFiles).length === 0, 180)
-
-  useEffect(() => {
-    setTab(validTab)
-  }, [validTab])
 
   useEffect(() => {
     if (!isDirty) return
@@ -76,41 +63,23 @@ export function SoulView({
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [isDirty])
 
-  const switchTab = (next: SoulTab) => {
-    setTab(next)
-    onTabChange?.(next)
-  }
-
-  const loadAll = async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const [p, cap, cred, app] = await Promise.all([
-        api.persona(botId),
-        api.capabilities(botId),
-        api.credentials(botId),
-        api.approvals(botId),
-      ])
-      setPersonaFiles(p.files)
-      setPromptChars(p.staticPromptChars)
-      const firstFile = p.files[activeFile] !== undefined ? activeFile : Object.keys(p.files)[0] ?? 'identity.md'
-      setActiveFile(firstFile)
-      setDraft(p.files[firstFile] ?? '')
-      setCapabilities(cap.capabilities)
-      setCredentials(cred.credentials)
-      setPendingApproval(app.pending)
-    } catch (e) {
-      const msg = (e as Error).message
-      setError(msg)
-      toast.error(msg)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    void loadAll()
-  }, [botId])
+  const { loading, error, reload } = useViewLoad(botId, async () => {
+    const [p, cap, cred, app] = await Promise.all([
+      api.persona(botId),
+      api.capabilities(botId),
+      api.credentials(botId),
+      api.approvals(botId),
+    ])
+    setPersonaFiles(p.files)
+    setPromptChars(p.staticPromptChars)
+    const firstFile = p.files[activeFile] !== undefined ? activeFile : Object.keys(p.files)[0] ?? 'identity.md'
+    setActiveFile(firstFile)
+    setDraft(p.files[firstFile] ?? '')
+    setCapabilities(cap.capabilities)
+    setCredentials(cred.credentials)
+    setPendingApproval(app.pending)
+  })
+  const showSkeleton = useDelayedLoading(loading && Object.keys(personaFiles).length === 0)
 
   const selectFile = (name: string) => {
     if (name === activeFile) return
@@ -122,19 +91,12 @@ export function SoulView({
     setDraft(personaFiles[name] ?? '')
   }
 
-  const saveFile = async () => {
-    setSaving(true)
-    try {
-      const res = await api.savePersonaFile(botId, activeFile, draft)
-      setPersonaFiles((prev) => ({ ...prev, [activeFile]: draft }))
-      setPromptChars(res.staticPromptChars)
-      toast.success(`已保存 ${activeFile} 并即时热重载`)
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const [saving, saveFile] = useAction(async () => {
+    const res = await api.savePersonaFile(botId, activeFile, draft)
+    setPersonaFiles((prev) => ({ ...prev, [activeFile]: draft }))
+    setPromptChars(res.staticPromptChars)
+    toast.success(`已保存 ${activeFile} 并即时热重载`)
+  })
 
   const submitCredential = async (cred: PublicCredential) => {
     const vals = credDrafts[cred.name] ?? {}
@@ -156,34 +118,12 @@ export function SoulView({
     }
   }
 
-  const confirmRemoveCredential = async () => {
-    if (!deleteCredTarget) return
-    setDeletingCred(true)
-    try {
-      await api.deleteCredential(botId, deleteCredTarget.name)
-      setCredentials((prev) => prev.filter((c) => c.name !== deleteCredTarget.name))
-      setDeleteCredTarget(null)
-      toast.success('已移除该外部凭证')
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setDeletingCred(false)
-    }
-  }
-
-  const handleApproval = async (op: 'approve' | 'reject') => {
+  const [approvalBusy, handleApproval] = useAction(async (op: 'approve' | 'reject') => {
     if (!pendingApproval) return
-    setApprovalBusy(true)
-    try {
-      await api.approvalOp(botId, pendingApproval.id, op)
-      toast.success(op === 'approve' ? '已同意该请求，她可以继续推进了' : '已告知暂不批准')
-      setPendingApproval(null)
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setApprovalBusy(false)
-    }
-  }
+    await api.approvalOp(botId, pendingApproval.id, op)
+    toast.success(op === 'approve' ? '已同意该请求，她可以继续推进了' : '已告知暂不批准')
+    setPendingApproval(null)
+  })
 
   const toggleCap = async (cap: CapabilityItem, enabled: boolean) => {
     const next = enabled ? 'active' : 'disabled'
@@ -204,21 +144,19 @@ export function SoulView({
         <section
           role="region"
           aria-label="待审批的自主请求"
-          className="rounded-[12px] border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-          style={{ backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)' }}
+          className="rounded-[12px] border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-warn-wash border-warn-border"
         >
           <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--warn-fg)' }}>
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-warn-ink">
               <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
               待你点头的自主请求
             </div>
-            <p className="font-voice text-[15px] break-words" style={{ color: 'var(--gray-12)' }}>
+            <p className="font-voice text-[15px] break-words text-ink">
               {pendingApproval.what}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Button
-              variant="secondary"
               size="sm"
               disabled={approvalBusy}
               onClick={() => { void handleApproval('reject') }}
@@ -250,13 +188,10 @@ export function SoulView({
         ]}
       />
 
-      {error && <ErrorState title="无法加载灵魂配置" message={error} onRetry={() => { void loadAll() }} />}
+      {error && <ErrorState title="无法加载灵魂配置" message={error} onRetry={reload} />}
 
       {showSkeleton && (
-        <div className="ui-panel p-6 space-y-3">
-          <div className="ui-skeleton h-5 w-44" />
-          <div className="ui-skeleton h-64 w-full" />
-        </div>
+        <SkeletonBars className="ui-panel p-6 space-y-3" bars={['h-5 w-44', 'h-64 w-full']} />
       )}
 
       {/* 1) 人设包在线工作台（左侧文件列表 + 右侧编辑器，支持 Ctrl/Cmd+S） */}
@@ -264,10 +199,9 @@ export function SoulView({
         <section className="ui-panel overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 min-h-[520px]">
             <aside
-              className="md:col-span-3 border-b md:border-b-0 md:border-r p-3 space-y-1"
-              style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--gray-6)' }}
+              className="md:col-span-3 border-b md:border-b-0 md:border-r p-3 space-y-1 bg-inset border-hairline"
             >
-              <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--gray-11)' }}>
+              <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
                 人设包文件
               </div>
               {Object.keys(personaFiles).map((fname) => {
@@ -278,7 +212,7 @@ export function SoulView({
                     type="button"
                     onClick={() => selectFile(fname)}
                     aria-current={active ? 'true' : undefined}
-                    className="w-full text-left px-2.5 py-2 rounded-[8px] text-[13px] font-mono-num flex items-center justify-between gap-2 cursor-pointer transition-colors duration-150"
+                    className="sidebar-choice flex items-center justify-between gap-2 cursor-pointer transition-colors duration-150"
                     style={{
                       backgroundColor: active ? 'var(--accent-3)' : 'transparent',
                       color: active ? 'var(--accent-11)' : 'var(--gray-12)',
@@ -296,12 +230,12 @@ export function SoulView({
             </aside>
 
             <div className="md:col-span-9 p-5 flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b">
                 <div className="flex items-center gap-2 min-w-0">
                   <h2 className="text-[14px] font-semibold font-mono-num truncate" translate="no">{activeFile}</h2>
                   {isDirty && <Badge tone="warn">未保存</Badge>}
                 </div>
-                <span className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+                <span className="text-[12px] font-mono-num text-muted">
                   静态前缀 {promptChars}&nbsp;字
                 </span>
               </div>
@@ -323,13 +257,12 @@ export function SoulView({
               />
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-[12px]" style={{ color: 'var(--gray-11)' }}>
-                  保存后立即热重载至内存；按 <kbd className="font-mono-num px-1 py-0.5 rounded border text-[11px]" style={{ borderColor: 'var(--gray-6)' }}>Ctrl&nbsp;+&nbsp;S</kbd> 快捷保存。
+                <span className="text-[12px] text-muted">
+                  保存后立即热重载至内存；按 <kbd className="font-mono-num px-1 py-0.5 rounded border text-[11px]">Ctrl&nbsp;+&nbsp;S</kbd> 快捷保存。
                 </span>
                 <div className="flex items-center gap-2">
                   {isDirty && (
                     <Button
-                      variant="secondary"
                       size="sm"
                       onClick={() => setDraft(personaFiles[activeFile] ?? '')}
                     >
@@ -352,12 +285,12 @@ export function SoulView({
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-[15px] font-semibold">外部服务凭证</h2>
-              <p className="text-[12px] mt-0.5" style={{ color: 'var(--gray-11)' }}>
+              <h2 className="panel-title">外部服务凭证</h2>
+              <p className="text-[12px] mt-0.5 text-muted">
                 所有密钥以 0600 权限本地密文隔离，绝不经过聊天上下文或提示词。
               </p>
             </div>
-            <span className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+            <span className="text-[12px] font-mono-num text-muted">
               {credentials.filter((c) => c.filled).length} / {credentials.length}&nbsp;已就绪
             </span>
           </div>
@@ -384,8 +317,8 @@ export function SoulView({
                   <div className="space-y-3.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <h3 className="text-[15px] font-semibold truncate">{cred.label}</h3>
-                        <div className="text-[12px] font-mono-num truncate" style={{ color: 'var(--gray-11)' }} translate="no">
+                        <h3 className="panel-title truncate">{cred.label}</h3>
+                        <div className="text-[12px] font-mono-num truncate text-muted" translate="no">
                           {cred.name} · {cred.providerName || cred.provider}
                         </div>
                       </div>
@@ -393,22 +326,22 @@ export function SoulView({
                     </div>
 
                     {cred.why && (
-                      <p className="font-voice text-[13px] leading-relaxed" style={{ color: 'var(--gray-11)' }}>
+                      <p className="font-voice text-[13px] leading-relaxed text-muted">
                         {cred.why}
                       </p>
                     )}
 
-                    <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--gray-6)' }}>
+                    <div className="space-y-3 pt-2 border-t">
                       {cred.fields.map((f) => {
                         const fieldId = `cred-${cred.name}-${f.key}`
                         const revealKey = `${cred.name}:${f.key}`
                         const revealed = Boolean(revealedFields[revealKey])
                         return (
                           <div key={f.key} className="space-y-1">
-                            <label htmlFor={fieldId} className="flex items-center justify-between gap-2 text-[12px] font-medium" style={{ color: 'var(--gray-12)' }}>
+                            <label htmlFor={fieldId} className="flex items-center justify-between gap-2 text-[12px] font-medium text-ink">
                               <span>{f.label}{f.required ? ' *' : ''}</span>
                               {cred.maskedValues[f.key] && (
-                                <span className="font-mono-num text-[11px]" style={{ color: 'var(--gray-11)' }}>
+                                <span className="font-mono-num text-[11px] text-muted">
                                   当前：{cred.maskedValues[f.key]}
                                 </span>
                               )}
@@ -434,8 +367,7 @@ export function SoulView({
                                   type="button"
                                   aria-label={revealed ? `隐藏 ${f.label}` : `显示 ${f.label}`}
                                   onClick={() => setRevealedFields((prev) => ({ ...prev, [revealKey]: !revealed }))}
-                                  className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-[6px] cursor-pointer"
-                                  style={{ color: 'var(--gray-11)' }}
+                                  className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-[6px] cursor-pointer text-muted"
                                 >
                                   {revealed ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
                                 </button>
@@ -447,7 +379,7 @@ export function SoulView({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--gray-6)' }}>
+                  <div className="flex items-center justify-between pt-3 border-t">
                     <Button type="submit" variant="primary" size="sm" loading={savingCred === cred.name}>
                       {savingCred === cred.name ? '保存中…' : '保存并唤醒'}
                     </Button>
@@ -455,7 +387,7 @@ export function SoulView({
                       variant="ghost"
                       size="icon"
                       aria-label={`移除凭证 ${cred.label}`}
-                      onClick={() => setDeleteCredTarget(cred)}
+                      onClick={() => deletion.select(cred)}
                       style={{ color: 'var(--danger-fg)' }}
                     >
                       <Trash2 className="w-4 h-4" aria-hidden="true" />
@@ -471,9 +403,9 @@ export function SoulView({
       {/* 3) 已学会的本领清单（无障碍 Disclosure + Switch） */}
       {!showSkeleton && tab === 'skills' && (
         <section className="ui-panel px-5 py-4">
-          <div className="flex items-center justify-between pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
-            <h2 className="text-[15px] font-semibold">她的本领清单</h2>
-            <span className="font-mono-num text-[12px]" style={{ color: 'var(--gray-11)' }}>
+          <div className="flex items-center justify-between pb-3 border-b">
+            <h2 className="panel-title">她的本领清单</h2>
+            <span className="font-mono-num text-[12px] text-muted">
               {capabilities.length}&nbsp;项技能
             </span>
           </div>
@@ -499,7 +431,7 @@ export function SoulView({
                           {cap.status === 'active' ? '运行中' : '已停用'}
                         </Badge>
                       </div>
-                      <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--gray-11)' }}>
+                      <div className="text-[12px] truncate mt-0.5 text-muted">
                         {cap.summary}
                       </div>
                     </div>
@@ -514,13 +446,12 @@ export function SoulView({
                 >
                   {cap.doc ? (
                     <pre
-                      className="p-3.5 rounded-[8px] text-[12px] font-mono-num whitespace-pre-wrap overflow-x-auto m-0"
-                      style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--gray-11)' }}
+                      className="p-3.5 rounded-[8px] text-[12px] font-mono-num whitespace-pre-wrap overflow-x-auto m-0 bg-inset text-muted"
                     >
                       {cap.doc}
                     </pre>
                   ) : (
-                    <p className="text-[12px]" style={{ color: 'var(--gray-11)' }}>该技能没有附带 SKILL.md 说明文档。</p>
+                    <p className="text-[12px] text-muted">该技能没有附带 SKILL.md 说明文档。</p>
                   )}
                 </Disclosure>
               ))}
@@ -548,20 +479,17 @@ export function SoulView({
 
       {/* 删除凭证确认 */}
       <AlertDialog
-        open={Boolean(deleteCredTarget)}
+        {...deletion.dialog}
         title="移除外部凭证？"
         description={
-          deleteCredTarget ? (
+          deletion.target ? (
             <span>
-              移除「<strong style={{ color: 'var(--gray-12)' }}>{deleteCredTarget.label}</strong>」后，依赖它的技能或自主任务将暂停运行，直到重新填写。
+              移除「<strong style={{ color: 'var(--gray-12)' }}>{deletion.target.label}</strong>」后，依赖它的技能或自主任务将暂停运行，直到重新填写。
             </span>
           ) : ''
         }
         confirmLabel="移除凭证"
         destructive
-        loading={deletingCred}
-        onCancel={() => setDeleteCredTarget(null)}
-        onConfirm={() => { void confirmRemoveCredential() }}
       />
     </div>
   )

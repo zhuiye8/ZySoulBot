@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { systemClock } from '../../shared/time.ts'
-import type { AdminContext } from '../context.ts'
+import { botRoutes, type AdminContext } from '../context.ts'
 
 const SavePersonaFileSchema = z.object({
   file: z.string().min(1).max(80),
@@ -42,11 +42,10 @@ function resolvePersonaFiles(personaDir: string): Record<string, string> {
 }
 
 export function registerSoulRoutes(app: Hono, ctx: AdminContext): void {
+  const route = botRoutes(app, ctx)
   const clock = ctx.clock ?? systemClock
 
-  app.get('/api/bots/:id/persona', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/persona', (c, bot) => {
     const fileMap = resolvePersonaFiles(bot.personaDir)
     const files: Record<string, string> = {}
     for (const [name, fullPath] of Object.entries(fileMap)) {
@@ -61,9 +60,7 @@ export function registerSoulRoutes(app: Hono, ctx: AdminContext): void {
     })
   })
 
-  app.put('/api/bots/:id/persona', async (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('PUT', '/api/bots/:id/persona', async (c, bot) => {
     const parsed = SavePersonaFileSchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: '无效的保存请求' }, 400)
 
@@ -91,9 +88,7 @@ export function registerSoulRoutes(app: Hono, ctx: AdminContext): void {
     })
   })
 
-  app.get('/api/bots/:id/capabilities', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/capabilities', (c, bot) => {
     const items = bot.soul.store.listCapabilities().map((cap) => {
       const skillMdPath = join(cap.skillDir, 'SKILL.md')
       const doc = existsSync(skillMdPath) ? readFileSync(skillMdPath, 'utf8').slice(0, 6000) : ''
@@ -102,9 +97,7 @@ export function registerSoulRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ capabilities: items })
   })
 
-  app.post('/api/bots/:id/capabilities/:name/status', async (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('POST', '/api/bots/:id/capabilities/:name/status', async (c, bot) => {
     const parsed = ToggleCapSchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: 'status 必须是 active 或 disabled' }, 400)
     const target = bot.soul.store.listCapabilities().find((x) => x.name === c.req.param('name'))
@@ -113,15 +106,11 @@ export function registerSoulRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ ok: true })
   })
 
-  app.get('/api/bots/:id/credentials', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/credentials', (c, bot) => {
     return c.json({ credentials: bot.credentials.listPublic() })
   })
 
-  app.put('/api/bots/:id/credentials/:name', async (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('PUT', '/api/bots/:id/credentials/:name', async (c, bot) => {
     const name = c.req.param('name')
     const parsed = FillCredentialSchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: '请提供字段键值 values' }, 400)
@@ -131,9 +120,7 @@ export function registerSoulRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ ok: true, resumedDesireIds: resumed.map((d) => d.id) })
   })
 
-  app.delete('/api/bots/:id/credentials/:name', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('DELETE', '/api/bots/:id/credentials/:name', (c, bot) => {
     const removed = bot.credentials.removeNeed(c.req.param('name'))
     if (!removed) return c.json({ error: 'Credential not found' }, 404)
     return c.json({ ok: true })

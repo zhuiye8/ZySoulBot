@@ -1,10 +1,11 @@
 // 概览、身心、Token 账本与 Trace 路由
 import { Hono } from 'hono'
-import { systemClock, todayLocal } from '../../shared/time.ts'
+import { localMidnightIso, systemClock } from '../../shared/time.ts'
 import { checkAutonomousBudget } from '../../soul/governance/budget.ts'
-import type { AdminContext } from '../context.ts'
+import { botRoutes, type AdminContext } from '../context.ts'
 
 export function registerOverviewRoutes(app: Hono, ctx: AdminContext): void {
+  const route = botRoutes(app, ctx)
   const clock = ctx.clock ?? systemClock
 
   app.get('/api/bots', (c) => {
@@ -31,12 +32,9 @@ export function registerOverviewRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ bots: list })
   })
 
-  app.get('/api/bots/:id/overview', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/overview', (c, bot) => {
     const now = clock.now()
-    const today = todayLocal(now)
-    const todayIso = `${today}T00:00:00.000Z`
+    const todayIso = localMidnightIso(now)
     const body = bot.soul.body.state(now)
     const tokensToday = bot.soul.store.tokenStatsSince(todayIso)
     const cacheHitRate = tokensToday.totalInput > 0
@@ -85,9 +83,7 @@ export function registerOverviewRoutes(app: Hono, ctx: AdminContext): void {
     })
   })
 
-  app.get('/api/bots/:id/body', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/body', (c, bot) => {
     const now = clock.now()
     return c.json({
       state: bot.soul.body.state(now),
@@ -96,11 +92,9 @@ export function registerOverviewRoutes(app: Hono, ctx: AdminContext): void {
     })
   })
 
-  app.get('/api/bots/:id/tokens', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/tokens', (c, bot) => {
     const now = clock.now()
-    const todayIso = `${todayLocal(now)}T00:00:00.000Z`
+    const todayIso = localMidnightIso(now)
     const weekIso = new Date(now.getTime() - 7 * 86_400_000).toISOString()
     const today = bot.soul.store.tokenStatsSince(todayIso)
     const week = bot.soul.store.tokenStatsSince(weekIso)
@@ -109,9 +103,7 @@ export function registerOverviewRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ today, week, daily, budget })
   })
 
-  app.get('/api/bots/:id/traces', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/traces', (c, bot) => {
     const limit = Math.min(200, Math.max(10, Number(c.req.query('limit') ?? 80) || 80))
     return c.json({ traces: bot.soul.store.recentTraces(limit) })
   })

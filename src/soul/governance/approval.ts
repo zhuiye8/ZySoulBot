@@ -2,8 +2,9 @@
 // 铁律：只有高置信度明确批准才执行；追问、聊天、拖延一律判 neither（继续悬着，照常聊天）。
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { nowLocal } from '../../shared/time.ts'
 import type { ApprovalRecord, ChatModel, SoulStore } from '../../shared/ports.ts'
-import { estimateCostCny } from '../agent/loop.ts'
+import { completePrompt } from '../agent/loop.ts'
 import type { PriceTable } from '../agent/loop.ts'
 
 export const APPROVAL_CONFIDENCE = 0.7
@@ -68,25 +69,10 @@ export class ApprovalManager {
     const user = `她悬着的请求：「${inp.what}」\n${inp.recent ? `前文：\n${inp.recent}\n` : ''}管理员刚回复：「${inp.reply}」`
 
     try {
-      const res = await deps.model.complete({
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-        reasoningEffort: 'low',
-        temperature: 0,
-        signal,
+      const answer = await completePrompt(deps.model, this.store, {
+        scene: 'approval_judge', system, user, temperature: 0, signal, priceTable: deps.priceTable,
       })
-      this.store.recordTokens({
-        scene: 'approval_judge',
-        model: res.model,
-        inputTokens: res.usage.inputTokens,
-        cachedTokens: res.usage.cachedTokens,
-        outputTokens: res.usage.outputTokens,
-        reasoningTokens: res.usage.reasoningTokens,
-        estCostCny: estimateCostCny(res.usage, deps.priceTable),
-      })
-      const m = res.content.match(/\{[\s\S]*\}/)
+      const m = answer.match(/\{[\s\S]*\}/)
       if (!m) return { verdict: 'neither', confidence: 0 }
       const parsed = ApprovalJudgeSchema.safeParse(JSON.parse(m[0]))
       return parsed.success ? parsed.data : { verdict: 'neither', confidence: 0 }
@@ -99,6 +85,25 @@ export class ApprovalManager {
       })
       return { verdict: 'neither', confidence: 0 }
     }
+  }
+
+  decide(rec: ApprovalRecord, status: 'approved' | 'rejected', now: Date, note: string): void {
+    if (this.pending(now)?.id !== rec.id) return
+    this.resolve(rec, status, now)
+    const desire = this.store.getDesire(rec.targetId)
+    if (desire?.stage !== 'waiting_approval') return
+    desire.stage = 'active'
+    desire.blocker = null
+    if (status === 'approved') {
+      desire.approvedPlanVersion = (desire.approvedPlanVersion ?? 0) + 1
+      desire.rejectedUntil = undefined
+    } else {
+      desire.rejectedUntil = nowLocal(new Date(now.getTime() + 24 * 3_600_000))
+    }
+    desire.progressNote = note
+    desire.lastProgressAt = nowLocal(now)
+    desire.updatedAt = desire.lastProgressAt
+    this.store.upsertDesire(desire)
   }
 
   resolve(rec: ApprovalRecord, decision: 'approved' | 'rejected', now: Date = new Date()): ApprovalRecord {

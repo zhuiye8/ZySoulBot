@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SqliteSoulStore } from '../../src/storage/sqlite-store.ts'
@@ -60,7 +60,7 @@ describe('Workspace sandbox, self-verifying skills, and credential tools', () =>
       }, ctx)
       await reg.get('workspace_write')!.execute({
         path: 'skills/hello-skill/check.mjs',
-        content: 'import fs from "node:fs"; const p = process.env.ZYSOUL_CREDENTIALS; if (!p || !fs.existsSync(p)) process.exit(2); console.log("ok");',
+        content: 'import fs from "node:fs"; const p = process.env.ZYSOUL_CREDENTIALS; if (!p || !fs.existsSync(p)) process.exit(2); fs.appendFileSync("runs.txt", "verified\\n");',
       }, ctx)
 
       // 自检失败时不应登记
@@ -72,13 +72,25 @@ describe('Workspace sandbox, self-verifying skills, and credential tools', () =>
       assert.equal(badReg.isError, true)
       assert.equal(store.listCapabilities().length, 0)
 
-      // 自检通过 → 登记进 capabilities 表
-      const okReg = await reg.get('register_skill')!.execute({
-        name: 'hello-skill',
-        summary: '测试技能',
-        verifyCommand: 'node check.mjs',
+      const register = (verifyCommand: string) => reg.get('register_skill')!.execute({
+        name: 'hello-skill', summary: '测试技能', verifyCommand,
       }, ctx)
-      assert.equal(okReg.isError, undefined)
+      for (const command of ['node skills/other/check.mjs', 'node ../hello-skill/check.mjs', 'python3 ./skills/hello-skill/../check.py']) {
+        const rejected = await register(command)
+        assert.equal(rejected.isError, true)
+        assert.match(rejected.output, /自检入口/)
+      }
+      assert.equal(store.listCapabilities().length, 0)
+      const skillDir = join(dir, 'workspace', 'skills', 'hello-skill')
+      symlinkSync(skillDir, join(skillDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+      assert.match((await register('node ./skills/hello-skill/linked/check.mjs')).output, /自检入口/)
+
+      // 三种直接入口都在技能目录下运行，且每条命令只运行一次。
+      for (const command of ['node check.mjs', 'node skills/hello-skill/check.mjs', 'node ./skills/hello-skill/check.mjs']) {
+        const verified = await register(command)
+        assert.equal(verified.isError, undefined, verified.output)
+      }
+      assert.equal(readFileSync(join(skillDir, 'runs.txt'), 'utf8'), 'verified\n'.repeat(3))
       const caps = store.listCapabilities()
       assert.equal(caps.length, 1)
       assert.equal(caps[0]!.name, 'hello-skill')

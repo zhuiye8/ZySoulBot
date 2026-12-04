@@ -3,38 +3,26 @@ import { createHash } from 'node:crypto'
 import type {
   ChatMessage,
   ChatModel,
+  ChatResponse,
   ImagePart,
   ReasoningEffort,
   SoulStore,
   StoredMessage,
   TokenUsage,
+  ToolArtifact,
   ToolLayer,
   ToolRegistry,
   ToolRunContext,
 } from '../../shared/ports.ts'
 
-export type LoopStopReason = 'completed' | 'exhausted' | 'failed' | 'cancelled'
+import { recordUsage } from './model.ts'
+import type { PriceTable } from './model.ts'
+import type { BudgetGuard } from '../governance/budget.ts'
 
-export interface PriceTable {
-  inputPerMillionCny: number
-  cachedPerMillionCny: number
-  outputPerMillionCny: number
-}
+export { completePrompt, DEFAULT_PRICE_TABLE, estimateCostCny } from './model.ts'
+export type { PriceTable } from './model.ts'
 
-export const DEFAULT_PRICE_TABLE: PriceTable = {
-  inputPerMillionCny: 1.0,
-  cachedPerMillionCny: 0.2,
-  outputPerMillionCny: 2.0,
-}
-
-export function estimateCostCny(u: TokenUsage, price: PriceTable = DEFAULT_PRICE_TABLE): number {
-  const uncached = Math.max(0, u.inputTokens - u.cachedTokens)
-  const cost =
-    (uncached / 1_000_000) * price.inputPerMillionCny +
-    (u.cachedTokens / 1_000_000) * price.cachedPerMillionCny +
-    (u.outputTokens / 1_000_000) * price.outputPerMillionCny
-  return Number(cost.toFixed(6))
-}
+export type LoopStopReason = 'completed' | 'exhausted' | 'failed' | 'cancelled' | 'budget_deferred'
 
 export interface AgentLoopInput {
   traceId: string
@@ -55,11 +43,13 @@ export interface AgentLoopInput {
   maxToolOutputChars?: number
   toolCtx: ToolRunContext
   signal?: AbortSignal
+  budgetGuard?: BudgetGuard
 }
 
 export interface AgentLoopResult {
   reply: string
   toolSummaries: string[]
+  artifacts: ToolArtifact[]
   steps: number
   totalUsage: TokenUsage
   finishReason: string
@@ -142,10 +132,13 @@ export async function runAgentLoop(deps: {
     totalTokens: 0,
   }
   const toolSummaries: string[] = []
+  const artifacts: ToolArtifact[] = []
+  const completedCalls = new Map<string, number>()
   let steps = 0
   let finalReply = ''
   let lastFinish = 'stop'
   let stopReason: LoopStopReason = 'exhausted'
+  const knownOutcomes: string[] = []
 
   const recordStepUsage = (res: { model: string; usage: TokenUsage }): void => {
     totalUsage.inputTokens += res.usage.inputTokens
@@ -153,15 +146,7 @@ export async function runAgentLoop(deps: {
     totalUsage.outputTokens += res.usage.outputTokens
     totalUsage.reasoningTokens += res.usage.reasoningTokens
     totalUsage.totalTokens += res.usage.totalTokens
-    deps.store.recordTokens({
-      scene: input.scene,
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
+    recordUsage(deps.store, input.scene, res, deps.priceTable)
   }
 
   while (steps < maxSteps) {
@@ -169,21 +154,33 @@ export async function runAgentLoop(deps: {
       stopReason = 'cancelled'
       break
     }
+    if (input.budgetGuard?.().allowed === false) {
+      stopReason = 'budget_deferred'
+      break
+    }
     steps += 1
-    const res = await deps.model.complete({
-      messages: workingMessages,
-      tools: availableSpecs.length > 0 ? availableSpecs : undefined,
-      toolChoice: availableSpecs.length > 0 ? 'auto' : undefined,
-      reasoningEffort: input.reasoningEffort,
-      temperature: input.temperature ?? 0.75,
-      signal: input.signal,
-    })
+    let res: ChatResponse
+    try {
+      res = await deps.model.complete({
+        messages: workingMessages,
+        tools: availableSpecs.length > 0 ? availableSpecs : undefined,
+        toolChoice: availableSpecs.length > 0 ? 'auto' : undefined,
+        reasoningEffort: input.reasoningEffort,
+        temperature: input.temperature ?? 0.75,
+        signal: input.signal,
+      })
+    } catch (error) {
+      if (!knownOutcomes.length || input.signal?.aborted) throw error
+      stopReason = 'failed'
+      deps.store.logTrace({ traceId: input.traceId, event: 'tool_followup_failed', level: 'warn', data: { error: String(error).slice(0, 160) } })
+      break
+    }
     lastFinish = res.finishReason
     recordStepUsage(res)
 
     if (res.finishReason === 'error' || res.finishReason === 'timeout') {
       stopReason = 'failed'
-      finalReply = res.content.trim()
+      finalReply = knownOutcomes.length ? '' : res.content.trim()
       break
     }
 
@@ -227,7 +224,12 @@ export async function runAgentLoop(deps: {
       }
 
       try {
-        const out = await tool.execute(parsedArgs, input.toolCtx)
+        const ordinal = (completedCalls.get(tc.name) ?? 0) + 1
+        const out = await tool.execute(parsedArgs, { ...input.toolCtx, toolOrdinal: ordinal })
+        if (!out.isError) {
+          completedCalls.set(tc.name, ordinal)
+          if (out.artifact) artifacts.push(out.artifact)
+        }
         const clipped = out.output.length > maxToolChars
           ? `${out.output.slice(0, maxToolChars)}\n…（已截断，原长 ${out.output.length} 字）`
           : out.output
@@ -239,6 +241,14 @@ export async function runAgentLoop(deps: {
           level: out.isError ? 'warn' : 'info',
           data: { name: tc.name, chars: out.output.length, folded: out.foldSummary ?? null },
         })
+        if (input.scene === 'chat' && out.chatReply) {
+          knownOutcomes.push(out.chatReply.text)
+          // Earlier steps may have results the user still needs to hear.
+          if (out.chatReply.completesRequest && steps === 1 && res.toolCalls.length === 1) {
+            finalReply = out.chatReply.text
+            stopReason = 'completed'
+          }
+        }
       } catch (e) {
         const errText = `工具执行异常：${(e as Error).message}`
         workingMessages.push({ role: 'tool', toolCallId: tc.id, content: errText })
@@ -250,10 +260,13 @@ export async function runAgentLoop(deps: {
         })
       }
     }
+    if (stopReason === 'completed') break
   }
 
   // P1-LOOP-01：步数耗尽仍无文本收尾时，保留一次无工具受限收尾预算（保持 tools 数组不变以保前缀缓存）
-  if (stopReason === 'exhausted' && !finalReply && !input.signal?.aborted) {
+  const needsWrap = stopReason === 'exhausted' && !finalReply && !input.signal?.aborted
+  if (needsWrap && input.budgetGuard?.().allowed === false) stopReason = 'budget_deferred'
+  if (needsWrap && stopReason === 'exhausted') {
     try {
       const wrapRes = await deps.model.complete({
         messages: [
@@ -275,8 +288,9 @@ export async function runAgentLoop(deps: {
   }
 
   return {
-    reply: finalReply,
+    reply: stopReason === 'cancelled' || stopReason === 'budget_deferred' ? '' : finalReply || knownOutcomes.join('\n'),
     toolSummaries,
+    artifacts,
     steps,
     totalUsage,
     finishReason: lastFinish,

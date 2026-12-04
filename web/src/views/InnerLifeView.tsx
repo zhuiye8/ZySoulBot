@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Heart,
@@ -7,10 +7,9 @@ import {
   ArrowUpCircle,
   PlayCircle,
   XCircle,
-  Search,
-  ChevronLeft,
-  ChevronRight,
 } from 'lucide-react'
+import { Pagination, paginate, SearchField, FilterGroup } from '../components/ListControls.tsx'
+import { useViewLoad, useViewTab, type TabViewProps } from '../lib/view-state.ts'
 import { api } from '../lib/api.ts'
 import type { BodyState, DesireRecord, EmotionCause } from '../lib/api.ts'
 import {
@@ -19,9 +18,9 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  FilterChip,
   Meter,
   UnderlineTabs,
+  SkeletonBars,
   useDelayedLoading,
 } from '../components/ui.tsx'
 import type { BadgeTone } from '../components/ui.tsx'
@@ -60,19 +59,9 @@ function stripDiaryDateHeader(date: string | null, content: string | null): stri
   return text
 }
 
-export function InnerLifeView({
-  botId,
-  initialTab,
-  onTabChange,
-}: {
-  botId: string
-  initialTab?: string
-  onTabChange?: (tab: LifeTab) => void
-}) {
+export function InnerLifeView({ botId, initialTab, onTabChange }: TabViewProps<LifeTab>) {
   const validTab: LifeTab = initialTab === 'desires' || initialTab === 'diary' ? initialTab : 'body'
-  const [tab, setTab] = useState<LifeTab>(validTab)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [tab, switchTab] = useViewTab(validTab, onTabChange)
 
   const [body, setBody] = useState<{ state: BodyState; facts: string; causes: EmotionCause[] } | null>(null)
   const [desires, setDesires] = useState<DesireRecord[]>([])
@@ -88,38 +77,16 @@ export function InnerLifeView({
     content: null,
   })
   const [diaryQuery, setDiaryQuery] = useState('')
-  const showSkeleton = useDelayedLoading(loading && !body, 180)
 
-  useEffect(() => {
-    setTab(validTab)
-  }, [validTab])
-
-  const switchTab = (next: LifeTab) => {
-    setTab(next)
-    onTabChange?.(next)
-  }
-
-  const loadAll = async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const [b, d, dy] = await Promise.all([api.body(botId), api.desires(botId), api.diary(botId)])
-      setBody(b)
-      setDesires(d.desires)
-      setDiary(dy)
-    } catch (e) {
-      const msg = (e as Error).message
-      setError(msg)
-      toast.error(msg)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
+  const { loading, error, reload } = useViewLoad(botId, async () => {
+    const [b, d, dy] = await Promise.all([api.body(botId), api.desires(botId), api.diary(botId)])
+    setBody(b)
+    setDesires(d.desires)
+    setDiary(dy)
+  }, () => {
     setDesirePage(1)
-    void loadAll()
-  }, [botId])
+  })
+  const showSkeleton = useDelayedLoading(loading && !body)
 
   const openDiaryDate = async (date: string) => {
     try {
@@ -163,9 +130,7 @@ export function InnerLifeView({
     })
   }, [desires, desireFilter, desireQuery])
 
-  const totalPages = Math.max(1, Math.ceil(filteredDesires.length / DESIRE_PAGE_SIZE))
-  const safePage = Math.min(desirePage, totalPages)
-  const pagedDesires = filteredDesires.slice((safePage - 1) * DESIRE_PAGE_SIZE, safePage * DESIRE_PAGE_SIZE)
+  const page = paginate(filteredDesires, desirePage, DESIRE_PAGE_SIZE)
 
   const filteredDiaryDates = useMemo(() => {
     const q = diaryQuery.trim()
@@ -191,14 +156,10 @@ export function InnerLifeView({
         ]}
       />
 
-      {error && !body && <ErrorState title="无法加载内心状态" message={error} onRetry={() => { void loadAll() }} />}
+      {error && !body && <ErrorState title="无法加载内心状态" message={error} onRetry={reload} />}
 
       {showSkeleton && (
-        <div className="ui-panel p-6 space-y-4">
-          <div className="ui-skeleton h-5 w-36" />
-          <div className="ui-skeleton h-20 w-full" />
-          <div className="ui-skeleton h-4 w-2/3" />
-        </div>
+        <SkeletonBars className="ui-panel p-6 space-y-4" bars={['h-5 w-36', 'h-20 w-full', 'h-4 w-2/3']} />
       )}
 
       {/* 1) 此刻身心与情绪来由 */}
@@ -206,7 +167,7 @@ export function InnerLifeView({
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-5 ui-panel p-5 space-y-5">
             <div className="space-y-2">
-              <h2 className="text-[15px] font-semibold">主观身体与心境感受</h2>
+              <h2 className="panel-title">主观身体与心境感受</h2>
               <p
                 className="font-voice text-[14px] leading-[1.7] pl-3.5 border-l-2"
                 style={{ borderColor: 'var(--accent-7)', color: 'var(--gray-12)' }}
@@ -215,8 +176,8 @@ export function InnerLifeView({
               </p>
             </div>
 
-            <div className="pt-4 border-t space-y-3.5" style={{ borderColor: 'var(--gray-6)' }}>
-              <h3 className="text-[12px] font-semibold" style={{ color: 'var(--gray-11)' }}>
+            <div className="pt-4 border-t space-y-3.5">
+              <h3 className="text-[12px] font-semibold text-muted">
                 生理与三轴情绪基线
               </h3>
               <Meter
@@ -238,9 +199,9 @@ export function InnerLifeView({
           </div>
 
           <div className="lg:col-span-7 ui-panel p-5 flex flex-col">
-            <div className="flex items-center justify-between pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
-              <h2 className="text-[15px] font-semibold">情绪来由时间线</h2>
-              <span className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+            <div className="flex items-center justify-between pb-3 border-b">
+              <h2 className="panel-title">情绪来由时间线</h2>
+              <span className="text-[12px] font-mono-num text-muted">
                 最近 {body.causes.length}&nbsp;条
               </span>
             </div>
@@ -252,7 +213,7 @@ export function InnerLifeView({
                 description="对话里的触动、独处活动或睡前联想产生的情绪波动会按时间顺序记在这里。"
               />
             ) : (
-              <ul className="divide-y max-h-[460px] overflow-y-auto pr-1" style={{ borderColor: 'var(--gray-6)' }}>
+              <ul className="divide-y max-h-[460px] overflow-y-auto pr-1">
                 {body.causes.map((c) => (
                   <li key={c.id} className="py-3 flex items-start justify-between gap-4">
                     <div className="min-w-0 space-y-1">
@@ -262,7 +223,7 @@ export function InnerLifeView({
                       </div>
                       <p className="font-voice text-[14px] leading-relaxed break-words">{c.text}</p>
                     </div>
-                    <time className="text-[12px] font-mono-num shrink-0" style={{ color: 'var(--gray-11)' }}>
+                    <time className="text-[12px] font-mono-num shrink-0 text-muted">
                       {c.createdAt.slice(5, 16)}
                     </time>
                   </li>
@@ -276,46 +237,29 @@ export function InnerLifeView({
       {/* 2) 心事与欲望列表 */}
       {tab === 'desires' && (
         <section className="ui-panel p-5 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="按心事状态筛选">
-              {[
-                { id: 'all' as const, label: '全部', count: desireCounts.all },
-                { id: 'working' as const, label: '进行中', count: desireCounts.working },
-                { id: 'seed' as const, label: '萌芽', count: desireCounts.seed },
-                { id: 'closed' as const, label: '已完结', count: desireCounts.closed },
-              ].map((f) => (
-                <FilterChip
-                  key={f.id}
-                  pressed={desireFilter === f.id}
-                  onClick={() => {
-                    setDesireFilter(f.id)
-                    setDesirePage(1)
-                  }}
-                >
-                  <span>{f.label}</span>
-                  <span className="font-mono-num opacity-80">{f.count}</span>
-                </FilterChip>
-              ))}
-            </div>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b">
+            <FilterGroup label="按心事状态筛选" value={desireFilter}
+              options={[
+                { id: 'all', label: '全部', count: desireCounts.all },
+                { id: 'working', label: '进行中', count: desireCounts.working },
+                { id: 'seed', label: '萌芽', count: desireCounts.seed },
+                { id: 'closed', label: '已完结', count: desireCounts.closed },
+              ]}
+              onChange={(id) => {
+                setDesireFilter(id)
+                setDesirePage(1)
+              }}
+            />
 
-            <div className="ui-input-group w-full md:w-64">
-              <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--gray-10)' }} aria-hidden="true" />
-              <label htmlFor="desire-search" className="sr-only">搜索念头或起因</label>
-              <input
-                id="desire-search"
-                type="search"
-                value={desireQuery}
-                onChange={(e) => {
-                  setDesireQuery(e.target.value)
-                  setDesirePage(1)
-                }}
-                placeholder="筛选念头或起因…"
-                className="ui-input-bare"
-              />
-            </div>
+            <SearchField id="desire-search" label="搜索念头或起因" placeholder="筛选念头或起因…"
+              value={desireQuery} onChange={(value) => {
+                setDesireQuery(value)
+                setDesirePage(1)
+              }} width="w-full md:w-64"
+            />
           </div>
 
-          {pagedDesires.length === 0 ? (
+          {page.items.length === 0 ? (
             <EmptyState
               icon={Sparkles}
               title={desireQuery || desireFilter !== 'all' ? '没有符合筛选条件的心事' : '心事本还是空的'}
@@ -327,7 +271,6 @@ export function InnerLifeView({
               action={
                 (desireQuery || desireFilter !== 'all') ? (
                   <Button
-                    variant="secondary"
                     size="sm"
                     onClick={() => {
                       setDesireFilter('all')
@@ -342,8 +285,8 @@ export function InnerLifeView({
             />
           ) : (
             <>
-              <ul className="divide-y" style={{ borderColor: 'var(--gray-6)' }}>
-                {pagedDesires.map((d) => {
+              <ul className="divide-y">
+                {page.items.map((d) => {
                   const st = STAGE_META[d.stage] ?? { label: d.stage, tone: 'neutral' as BadgeTone }
                   const done = d.stage === 'fulfilled' || d.stage === 'abandoned'
                   const isBusy = busyId === d.id
@@ -352,15 +295,15 @@ export function InnerLifeView({
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge tone={st.tone}>{st.label}</Badge>
-                          <span className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+                          <span className="text-[12px] font-mono-num text-muted">
                             {EXIT_LABEL[d.exitKind] ?? d.exitKind} · 来源 {d.source} · 强度 {Math.round(d.strength * 100)}%
                           </span>
                         </div>
-                        <div className="font-voice text-[15px] font-medium" style={{ color: 'var(--gray-12)' }}>
+                        <div className="font-voice text-[15px] font-medium text-ink">
                           {d.want}
                         </div>
                         {d.why && (
-                          <p className="text-[13px] max-w-[65ch]" style={{ color: 'var(--gray-11)' }}>
+                          <p className="text-[13px] max-w-[65ch] text-muted">
                             起因：{d.why}
                           </p>
                         )}
@@ -377,7 +320,6 @@ export function InnerLifeView({
                       {!done && (
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <Button
-                            variant="secondary"
                             size="sm"
                             loading={isBusy}
                             onClick={() => { void runDesireOp(d.id, 'boost') }}
@@ -387,7 +329,6 @@ export function InnerLifeView({
                           </Button>
                           {(d.stage === 'waiting_approval' || d.stage === 'waiting_credential' || d.stage === 'faded') && (
                             <Button
-                              variant="secondary"
                               size="sm"
                               loading={isBusy}
                               onClick={() => { void runDesireOp(d.id, 'resume') }}
@@ -413,34 +354,7 @@ export function InnerLifeView({
                 })}
               </ul>
 
-              {totalPages > 1 && (
-                <div className="flex items-center justify-between pt-3 border-t text-[12px]" style={{ borderColor: 'var(--gray-6)', color: 'var(--gray-11)' }}>
-                  <span className="font-mono-num">
-                    显示 {(safePage - 1) * DESIRE_PAGE_SIZE + 1}–{Math.min(safePage * DESIRE_PAGE_SIZE, filteredDesires.length)} / 共 {filteredDesires.length}&nbsp;条
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={safePage <= 1}
-                      onClick={() => setDesirePage((p) => Math.max(1, p - 1))}
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                      上一页
-                    </Button>
-                    <span className="font-mono-num px-2">{safePage} / {totalPages}</span>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={safePage >= totalPages}
-                      onClick={() => setDesirePage((p) => Math.min(totalPages, p + 1))}
-                    >
-                      下一页
-                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-              )}
+              <Pagination result={page} setPage={setDesirePage} />
             </>
           )}
         </section>
@@ -458,21 +372,11 @@ export function InnerLifeView({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-12 min-h-[480px]">
               <aside
-                className="md:col-span-3 border-b md:border-b-0 md:border-r p-3.5 space-y-3"
-                style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--gray-6)' }}
+                className="md:col-span-3 border-b md:border-b-0 md:border-r p-3.5 space-y-3 bg-inset border-hairline"
               >
-                <div className="ui-input-group">
-                  <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--gray-10)' }} aria-hidden="true" />
-                  <label htmlFor="diary-search" className="sr-only">按日期筛选日记</label>
-                  <input
-                    id="diary-search"
-                    type="search"
-                    value={diaryQuery}
-                    onChange={(e) => setDiaryQuery(e.target.value)}
-                    placeholder="按日期筛选…"
-                    className="ui-input-bare font-mono-num"
-                  />
-                </div>
+                <SearchField id="diary-search" label="按日期筛选日记" placeholder="按日期筛选…"
+                  value={diaryQuery} onChange={setDiaryQuery} mono
+                />
                 <div className="space-y-0.5 max-h-[440px] overflow-y-auto">
                   {filteredDiaryDates.map((dt) => {
                     const active = diary.activeDate === dt
@@ -482,7 +386,7 @@ export function InnerLifeView({
                         type="button"
                         onClick={() => { void openDiaryDate(dt) }}
                         aria-current={active ? 'true' : undefined}
-                        className="w-full text-left px-2.5 py-2 rounded-[8px] text-[13px] font-mono-num cursor-pointer transition-colors duration-150"
+                        className="sidebar-choice cursor-pointer transition-colors duration-150"
                         style={{
                           backgroundColor: active ? 'var(--accent-3)' : 'transparent',
                           color: active ? 'var(--accent-11)' : 'var(--gray-12)',
@@ -494,20 +398,20 @@ export function InnerLifeView({
                     )
                   })}
                   {filteredDiaryDates.length === 0 && (
-                    <p className="text-[12px] text-center py-6" style={{ color: 'var(--gray-11)' }}>无匹配日期</p>
+                    <p className="text-[12px] text-center py-6 text-muted">无匹配日期</p>
                   )}
                 </div>
               </aside>
 
               <article className="md:col-span-9 p-6 lg:p-8 max-h-[580px] overflow-y-auto">
                 <div className="max-w-[65ch] mx-auto space-y-5">
-                  <header className="flex items-baseline justify-between pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
+                  <header className="flex items-baseline justify-between pb-3 border-b">
                     <h2 className="text-[18px] font-semibold font-mono-num">{diary.activeDate ?? '—'}</h2>
-                    <span className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+                    <span className="text-[12px] font-mono-num text-muted">
                       {cleanDiaryText.length}&nbsp;字
                     </span>
                   </header>
-                  <div className="font-voice text-[16px] leading-[1.85] whitespace-pre-wrap" style={{ color: 'var(--gray-12)' }}>
+                  <div className="font-voice text-[16px] leading-[1.85] whitespace-pre-wrap text-ink">
                     {cleanDiaryText || '（这一天没有写下文字）'}
                   </div>
                 </div>

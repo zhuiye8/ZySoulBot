@@ -15,14 +15,16 @@ import type { ChatModel, ChatRequest, ChatResponse } from '../../src/shared/port
 
 class FakeWs extends EventEmitter implements WsLike {
   readyState: number = WebSocket.OPEN
+  failAt = -1
   sent: Array<{ action: string; params: Record<string, unknown>; echo?: string }> = []
 
   send(data: string): void {
     const parsed = JSON.parse(data) as { action: string; params: Record<string, unknown>; echo?: string }
     this.sent.push(parsed)
+    const status = this.sent.length === this.failAt ? 'failed' : 'ok'
     if (parsed.echo) {
       queueMicrotask(() => {
-        this.emit('message', JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 1 }, echo: parsed.echo }))
+        this.emit('message', JSON.stringify({ status, data: { message_id: 1 }, echo: parsed.echo }))
       })
     }
   }
@@ -65,12 +67,47 @@ describe('OneBot11 routing & bubble splitting', () => {
     assert.match(rich.textExtra, /须弥攻略/)
   })
 
-  it('splits bubbles cleanly, strips markdown and trailing periods, and keeps lists intact', () => {
+  it('respects paragraph breaks, clears Markdown and keeps list items together', () => {
     const bubbles = splitReply('**今天**风不大。\n\n- 逛市集\n- 看花\n\n你要一起去吗？')
     assert.equal(bubbles.length, 3)
     assert.equal(bubbles[0], '今天风不大')
     assert.equal(bubbles[1], '- 逛市集\n- 看花')
     assert.equal(bubbles[2], '你要一起去吗？')
+  })
+
+  it('separates a trailing question and keeps verses, lists and long text intact', () => {
+    const question = '我不记得见过你。要说以前透过虚空也看过许多人的日子，可那算不上认识。你是怎么称呼的呀？'
+    const verse = '风吹过树梢，\n窗边的灯亮了。\n\n光落在手心，\n是你留的小星星。'
+    const longThought = '还有一件事得慢慢讲。'.repeat(70)
+    assert.deepEqual(splitReply(question), [
+      '我不记得见过你 要说以前透过虚空也看过许多人的日子，可那算不上认识', '你是怎么称呼的呀？',
+    ])
+    assert.deepEqual(splitReply('唔……你是怎么称呼的呀？'), ['唔……你是怎么称呼的呀？'])
+    for (const reply of [verse, longThought, '- 择一片叶子\n\n- 挑一朵花', '我想起两件事：\n\n1. 看花。\n2. 找叶子。']) {
+      assert.deepEqual(splitReply(reply), [reply])
+    }
+  })
+
+  it('soft splits at sentence boundaries and caps notifications at four', () => {
+    const paragraphs = '第一件事。\n\n第二件事。\n\n第三件事。'
+    assert.deepEqual(splitReply(paragraphs, { maxBubbles: 2 }), ['第一件事', '第二件事。\n\n第三件事。'])
+    assert.deepEqual(splitReply('落叶。花开啦！', { maxChars: 4 }), ['落叶', '花开啦！'])
+    assert.deepEqual(splitReply('这句很长也应该完整。花开啦！', { maxChars: 4 }), ['这句很长也应该完整。', '花开啦！'])
+    const sentence = `${'还要慢慢说'.repeat(10)}。`
+    assert.deepEqual(splitReply(sentence + sentence), [sentence.slice(0, -1), sentence.slice(0, -1)])
+    assert.equal(splitReply(paragraphs.repeat(3), { maxBubbles: 8 }).length, 4)
+  })
+
+  it('protects raw fenced code before Markdown cleanup and softens only short unquoted speech', () => {
+    const code = "    __name__ = 'seed'\r\n    # 注释。\r\n\r\n    print(__name__)"
+    const fenced = '```python\r\n' + code + '\r\n```'
+    assert.deepEqual(splitReply('**看这里**。\n\n' + fenced + '\n\n好啦。再等等……'), [
+      '看这里', code, '好啦 再等等……',
+    ])
+    assert.deepEqual(splitReply('代码如下：\n\n' + fenced), ['代码如下：\n\n' + code])
+    assert.deepEqual(splitReply('写着「别着急。再等等。」。\n\n好啊！慢慢来～'), [
+      '写着「别着急。再等等。」。', '好啊！慢慢来～',
+    ])
   })
 })
 
@@ -192,4 +229,127 @@ describe('createApp full offline integration (OneBot11 -> Soul -> Tool -> Reply 
       rmSync(tempDataDir, { recursive: true, force: true })
     }
   })
+})
+
+it('keeps group authors separate and remembers only acknowledged text when QQ refuses delivery', async () => {
+  const turns: string[] = []
+  const attachedImages: string[][] = []
+  const extractions: string[] = []
+  const usage = { inputTokens: 1, cachedTokens: 0, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 }
+  const answer = (content: string): ChatResponse => ({ content, toolCalls: [], finishReason: 'stop', model: 'offline', usage })
+  let reply = '我听见了。'
+  const chat: ChatModel = {
+    id: 'chat', model: 'offline',
+    async complete(req) {
+      const incoming = req.messages.at(-1)!
+      if (incoming.role === 'user') {
+        turns.push(incoming.content)
+        attachedImages.push((incoming.images ?? []).map((image) => image.data))
+        if (incoming.content.includes('请记心事')) {
+          return { ...answer(''), finishReason: 'tool_calls', toolCalls: [{
+            id: 'thought', name: 'note_thought', arguments: JSON.stringify({ want: '想弄明白折纸', why: '有人问到纸鹤' }),
+          }] }
+        }
+      }
+      return answer(reply)
+    },
+  }
+  const aux: ChatModel = {
+    id: 'aux', model: 'offline',
+    async complete(req) {
+      extractions.push(req.messages.at(-1)!.content)
+      return answer(JSON.stringify({ facts: [{ kind: 'preference', text: '对方爱喝桂花茶' }] }))
+    },
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'zysoul-batch-ack-'))
+  const ws = new FakeWs()
+  const app = createApp(ZysoulConfigSchema.parse({
+    chatLlm: { baseUrl: 'https://example.test', apiKey: 'offline', model: 'offline' },
+    bots: [{
+      id: 'test', selfId: '9', napcatWs: 'ws://127.0.0.1:3003', dataDir: dir,
+      asr: { provider: 'openai', baseUrl: 'https://asr.test', apiKey: 'offline' },
+      personaDir: fileURLToPath(new URL('../../personas/nahida', import.meta.url)),
+      batch: { groupQuietMs: 8, groupMaxWaitMs: 40, groupMaxExtensions: 0, privateQuietMs: 0 },
+    }],
+  }), {
+    inMemoryDb: true, listenAdmin: false, chatModelOverride: chat, auxModelOverride: aux,
+    async fetchImpl(url) {
+      const path = String(url)
+      if (path.endsWith('/audio/transcriptions')) return Response.json({ text: '我还练羽毛球' })
+      if (path.endsWith('/voice')) return new Response(new Uint8Array([7]))
+      if (path.endsWith('/unavailable')) return new Response(null, { status: 404 })
+      const pixels = Buffer.from(path.endsWith('/tea') ? 'tea' : 'sport')
+      return new Response(pixels, { headers: { 'content-type': 'image/png' } })
+    },
+    wsFactory() { queueMicrotask(() => ws.triggerOpen()); return ws },
+  })
+  const send = (user: number, text: string, group: boolean, atMe = false, extras: Array<{ type: string; data: { url: string } }> = []) => ws.pushEvent({
+    post_type: 'message', message_type: group ? 'group' : 'private', user_id: user,
+    ...(group ? { group_id: 88 } : {}), sender: { nickname: '同名' },
+    message: [...(atMe ? [{ type: 'at', data: { qq: '9' } }] : []), { type: 'text', data: { text } }, ...extras],
+  })
+  const drain = () => app.queue.enqueue('test', async () => {})
+  try {
+    await app.start()
+    const store = app.bots[0]!.store
+    send(1, '我爱喝茶', true, true, [{ type: 'image', data: { url: 'https://media.test/unavailable' } }])
+    send(2, '我打网球', true, false, [
+      { type: 'image', data: { url: 'https://media.test/sport' } },
+      { type: 'record', data: { url: 'https://media.test/voice' } },
+    ])
+    send(1, '尤其爱桂花茶', true, false, [{ type: 'image', data: { url: 'https://media.test/tea' } }])
+    send(2, '我也打篮球', true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await drain()
+    assert.equal(turns.length, 1)
+    assert.match(turns[0]!, /本轮接同名（发言人1）的话/)
+    assert.match(turns[0]!, /同名（发言人1）: 我爱喝茶\n同名（发言人2）: 我打网球 我还练羽毛球\n同名（发言人1）: 尤其爱桂花茶\n同名（发言人2）: 我也打篮球/)
+    assert.match(turns[0]!, /附图发送者（按图片顺序）：同名（发言人2）、同名（发言人1）/)
+    assert.deepEqual(attachedImages[0]!.map((data) => Buffer.from(data, 'base64').toString()), ['sport', 'tea'])
+    assert.deepEqual(store.recentMessages('qq:group:88', 10).filter((m) => m.role === 'user').map((m) => [m.userId, m.content]), [
+      ['1', '我爱喝茶'], ['2', '我打网球 我还练羽毛球'], ['1', '尤其爱桂花茶'], ['2', '我也打篮球'],
+    ])
+    assert.equal(extractions.length, 1)
+    assert.match(extractions[0]!, /我爱喝茶\n尤其爱桂花茶/)
+    assert.doesNotMatch(extractions[0]!, /网球|篮球|羽毛球/)
+    assert.ok(store.memoriesAbout('1', 10).some((m) => m.text.includes('桂花茶')))
+    assert.equal(store.memoriesAbout('2', 10).length, 0)
+
+    reply = '这段未送达的文本。'
+    ws.failAt = ws.sent.length + 1
+    send(1, '请记心事', false)
+    await drain()
+    assert.deepEqual(store.recentMessages('qq:private:1', 10).map((m) => m.role), ['user'])
+    assert.equal(extractions.length, 1)
+    assert.ok(store.listDesires().some((d) => d.want === '想弄明白折纸'))
+
+    reply = '这一段确实送到了。\n\n后一段在投递途中失败了。'
+    ws.failAt = ws.sent.length + 2
+    send(1, '这一回请分段说', false)
+    await drain()
+    const sent = store.recentMessages('qq:private:1', 10).filter((m) => m.role === 'assistant')
+    assert.deepEqual(sent.map((m) => m.content), [splitReply(reply)[0]])
+    assert.doesNotMatch(extractions.at(-1)!, /后一段/)
+
+    reply = '我看看。'
+    const flushGroup = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await drain()
+    }
+    send(3, '', true, false, [{ type: 'image', data: { url: 'https://media.test/sport' } }])
+    await flushGroup()
+    send(1, '刚才是谁发的图', true, true)
+    await flushGroup()
+    assert.match(turns.at(-1)!, /本轮接同名（发言人1）的话/)
+    assert.match(turns.at(-1)!, /附图发送者（按图片顺序）：同名（发言人2）/)
+    send(1, '我的茶泡好了', true, true)
+    send(1, '现在可以喝啦', true)
+    await flushGroup()
+    assert.match(turns.at(-1)!, /同名: 我的茶泡好了\n现在可以喝啦$/)
+    assert.doesNotMatch(turns.at(-1)!, /附图发送者|这一批群消息/)
+    assert.match(extractions.at(-1)!, /我回复：我看看/)
+  } finally {
+    await app.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   AreaChart,
@@ -11,7 +11,9 @@ import {
   Bar,
   CartesianGrid,
 } from 'recharts'
-import { Activity, AlertTriangle, KeyRound, RefreshCw, Search } from 'lucide-react'
+import { Activity, AlertTriangle, KeyRound, RefreshCw } from 'lucide-react'
+import { SearchField, FilterGroup, LabeledInput } from '../components/ListControls.tsx'
+import { useViewLoad, useAction } from '../lib/view-state.ts'
 import { api, setCsrfToken } from '../lib/api.ts'
 import type { TokensResponse, TraceItem } from '../lib/api.ts'
 import {
@@ -21,8 +23,8 @@ import {
   Disclosure,
   EmptyState,
   ErrorState,
-  FilterChip,
   Meter,
+  MetricSkeleton,
   useDelayedLoading,
 } from '../components/ui.tsx'
 import type { BadgeTone } from '../components/ui.tsx'
@@ -46,18 +48,44 @@ function ChartTooltip({
         boxShadow: 'var(--shadow-md)',
       }}
     >
-      <div className="font-mono-num font-semibold" style={{ color: 'var(--gray-12)' }}>{label}</div>
+      <div className="font-mono-num font-semibold text-ink">{label}</div>
       {payload.map((entry, idx) => (
         <div key={idx} className="flex items-center justify-between gap-4">
-          <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--gray-11)' }}>
+          <span className="inline-flex items-center gap-1.5 text-muted">
             <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: entry.color }} />
             {entry.name}
           </span>
-          <span className="font-mono-num font-medium" style={{ color: 'var(--gray-12)' }}>
+          <span className="font-mono-num font-medium text-ink">
             {typeof entry.value === 'number' ? entry.value.toLocaleString('zh-CN') : entry.value}
           </span>
         </div>
       ))}
+    </div>
+  )
+}
+
+function TokenChart({ title, seriesKey, data, children }: {
+  title: string
+  seriesKey: 'day' | 'scene'
+  data: object[]
+  children: React.ReactNode
+}) {
+  const Chart = seriesKey === 'day' ? AreaChart : BarChart
+  const axis = { tick: { fontSize: 11, fill: 'var(--gray-11)' }, axisLine: false, tickLine: false }
+  return (
+    <div className="ui-panel p-5 space-y-4">
+      <h2 className="panel-title">{title}</h2>
+      <div className="h-[230px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <Chart data={data}>
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--gray-6)" vertical={false} />
+            <XAxis dataKey={seriesKey} {...axis} />
+            <YAxis width={44} {...axis} />
+            <Tooltip content={<ChartTooltip />} />
+            {children}
+          </Chart>
+        </ResponsiveContainer>
+      </div>
     </div>
   )
 }
@@ -69,15 +97,12 @@ const LEVEL_TONE: Record<string, BadgeTone> = {
 }
 
 export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => void }) {
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
   const [tokens, setTokens] = useState<TokensResponse | null>(null)
   const [traces, setTraces] = useState<TraceItem[]>([])
   const [levelFilter, setLevelFilter] = useState<'all' | 'info' | 'warn' | 'error'>('all')
   const [traceQuery, setTraceQuery] = useState('')
 
   const [wipeOpen, setWipeOpen] = useState(false)
-  const [wiping, setWiping] = useState(false)
 
   const [curPwd, setCurPwd] = useState('')
   const [nextPwd, setNextPwd] = useState('')
@@ -85,42 +110,21 @@ export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => vo
   const [pwdSaving, setPwdSaving] = useState(false)
   const curPwdRef = useRef<HTMLInputElement | null>(null)
   const nextPwdRef = useRef<HTMLInputElement | null>(null)
-  const showSkeleton = useDelayedLoading(loading && !tokens, 180)
 
-  const loadAll = async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const [t, tr] = await Promise.all([api.tokens(botId), api.traces(botId, 120)])
-      setTokens(t)
-      setTraces(tr.traces)
-    } catch (e) {
-      const msg = (e as Error).message
-      setError(msg)
-      toast.error(msg)
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { loading, error, reload } = useViewLoad(botId, async () => {
+    const [t, tr] = await Promise.all([api.tokens(botId), api.traces(botId, 120)])
+    setTokens(t)
+    setTraces(tr.traces)
+  })
+  const showSkeleton = useDelayedLoading(loading && !tokens)
 
-  useEffect(() => {
-    void loadAll()
-  }, [botId])
-
-  const confirmWipe = async () => {
-    setWiping(true)
-    try {
-      await api.wipe(botId, botId)
-      setWipeOpen(false)
-      toast.success(`已安全清空 ${botId} 的运行记忆（人设与表情包保留）`)
-      onWiped()
-      void loadAll()
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setWiping(false)
-    }
-  }
+  const [wiping, confirmWipe] = useAction(async () => {
+    await api.wipe(botId, botId)
+    setWipeOpen(false)
+    toast.success(`已安全清空 ${botId} 的运行记忆（人设与表情包保留）`)
+    onWiped()
+    void reload()
+  })
 
   const handleChangePwd = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -180,47 +184,39 @@ export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => vo
 
   return (
     <div className="space-y-6">
-      {error && !tokens && <ErrorState title="无法加载账本与诊断日志" message={error} onRetry={() => { void loadAll() }} />}
+      {error && !tokens && <ErrorState title="无法加载账本与诊断日志" message={error} onRetry={reload} />}
 
       {showSkeleton && (
-        <div className="ui-panel grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="p-5 space-y-2">
-              <div className="ui-skeleton h-3 w-24" />
-              <div className="ui-skeleton h-7 w-20" />
-              <div className="ui-skeleton h-3 w-28" />
-            </div>
-          ))}
-        </div>
+        <MetricSkeleton compact />
       )}
 
       {/* 1) 统一指标条（Prefix Cache、费用、消耗、自主预算） */}
       {tokens && (
         <section className="ui-panel grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x overflow-hidden">
           <div className="p-5 space-y-1.5">
-            <div className="text-[12px] font-medium" style={{ color: 'var(--gray-11)' }}>今日 Prefix Cache 命中率</div>
-            <div className="text-[28px] font-semibold font-mono-num leading-none" style={{ color: 'var(--accent-11)' }}>
+            <div className="text-[12px] font-medium text-muted">今日 Prefix Cache 命中率</div>
+            <div className="text-[28px] font-semibold font-mono-num leading-none text-accent-ink">
               {todayHitPct}%
             </div>
-            <div className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>近 7 日均值 {weekHitPct}%</div>
+            <div className="text-[12px] font-mono-num text-muted">近 7 日均值 {weekHitPct}%</div>
           </div>
 
           <div className="p-5 space-y-1.5">
-            <div className="text-[12px] font-medium" style={{ color: 'var(--gray-11)' }}>今日估算费用</div>
+            <div className="text-[12px] font-medium text-muted">今日估算费用</div>
             <div className="text-[28px] font-semibold font-mono-num leading-none">
               ¥{tokens.today.totalCostCny.toFixed(4)}
             </div>
-            <div className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+            <div className="text-[12px] font-mono-num text-muted">
               7 日累计 ¥{tokens.week.totalCostCny.toFixed(4)}
             </div>
           </div>
 
           <div className="p-5 space-y-1.5">
-            <div className="text-[12px] font-medium" style={{ color: 'var(--gray-11)' }}>今日输入 / 输出</div>
+            <div className="text-[12px] font-medium text-muted">今日输入 / 输出</div>
             <div className="text-[22px] font-semibold font-mono-num leading-tight pt-1">
               {(tokens.today.totalInput / 1000).toFixed(1)}k / {(tokens.today.totalOutput / 1000).toFixed(1)}k
             </div>
-            <div className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+            <div className="text-[12px] font-mono-num text-muted">
               缓存复用 {(tokens.today.totalCached / 1000).toFixed(1)}k
             </div>
           </div>
@@ -243,78 +239,39 @@ export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => vo
       {/* 2) Recharts 双图（自适应深浅主题 Tooltip） */}
       {tokens && (
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div className="ui-panel p-5 space-y-4">
-            <h2 className="text-[15px] font-semibold">近 7 日 Token 消耗与缓存复用</h2>
-            <div className="h-[230px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={tokens.daily}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--gray-6)" vertical={false} />
-                  <XAxis dataKey="day" tick={{ fontSize: 11, fill: 'var(--gray-11)' }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fontSize: 11, fill: 'var(--gray-11)' }} axisLine={false} tickLine={false} width={44} />
-                  <Tooltip content={<ChartTooltip />} />
-                  <Area type="monotone" dataKey="input" name="总输入" stroke="var(--info-solid)" fill="var(--info-solid)" fillOpacity={0.14} strokeWidth={2} />
-                  <Area type="monotone" dataKey="cached" name="缓存命中" stroke="var(--ok-solid)" fill="var(--ok-solid)" fillOpacity={0.22} strokeWidth={2} />
-                  <Area type="monotone" dataKey="output" name="输出" stroke="var(--warn-solid)" fill="var(--warn-solid)" fillOpacity={0.16} strokeWidth={2} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+          <TokenChart title="近 7 日 Token 消耗与缓存复用" seriesKey="day" data={tokens.daily}>
+            <Area type="monotone" dataKey="input" name="总输入" stroke="var(--info-solid)" fill="var(--info-solid)" fillOpacity={0.14} strokeWidth={2} />
+            <Area type="monotone" dataKey="cached" name="缓存命中" stroke="var(--ok-solid)" fill="var(--ok-solid)" fillOpacity={0.22} strokeWidth={2} />
+            <Area type="monotone" dataKey="output" name="输出" stroke="var(--warn-solid)" fill="var(--warn-solid)" fillOpacity={0.16} strokeWidth={2} />
+          </TokenChart>
 
-          <div className="ui-panel p-5 space-y-4">
-            <h2 className="text-[15px] font-semibold">按场景分布（近 7 日）</h2>
-            <div className="h-[230px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={sceneData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--gray-6)" vertical={false} />
-                  <XAxis dataKey="scene" tick={{ fontSize: 11, fill: 'var(--gray-11)' }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fontSize: 11, fill: 'var(--gray-11)' }} axisLine={false} tickLine={false} width={44} />
-                  <Tooltip content={<ChartTooltip />} />
-                  <Bar dataKey="cached" name="缓存命中" stackId="a" fill="var(--ok-solid)" radius={[0, 0, 3, 3]} />
-                  <Bar dataKey="output" name="输出" stackId="a" fill="var(--warn-solid)" radius={[3, 3, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+          <TokenChart title="按场景分布（近 7 日）" seriesKey="scene" data={sceneData}>
+            <Bar dataKey="cached" name="缓存命中" stackId="a" fill="var(--ok-solid)" radius={[0, 0, 3, 3]} />
+            <Bar dataKey="output" name="输出" stackId="a" fill="var(--warn-solid)" radius={[3, 3, 0, 0]} />
+          </TokenChart>
         </section>
       )}
 
       {/* 3) Trace 诊断检视器（筛选 + 搜索 + 无障碍折叠） */}
       <section className="ui-panel p-5 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b">
           <div className="flex items-center gap-2">
-            <h2 className="text-[15px] font-semibold">Trace 诊断日志</h2>
-            <span className="font-mono-num text-[12px]" style={{ color: 'var(--gray-11)' }}>
+            <h2 className="panel-title">Trace 诊断日志</h2>
+            <span className="font-mono-num text-[12px] text-muted">
               {filteredTraces.length}&nbsp;条
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1" role="group" aria-label="按日志级别筛选">
-              {(['all', 'info', 'warn', 'error'] as const).map((lv) => (
-                <FilterChip
-                  key={lv}
-                  pressed={levelFilter === lv}
-                  onClick={() => setLevelFilter(lv)}
-                >
-                  {lv === 'all' ? '全部' : lv}
-                </FilterChip>
-              ))}
-            </div>
+            <FilterGroup label="按日志级别筛选" className="flex items-center gap-1" value={levelFilter} onChange={setLevelFilter}
+              options={(['all', 'info', 'warn', 'error'] as const).map((id) => ({ id, label: id === 'all' ? '全部' : id }))}
+            />
 
-            <div className="ui-input-group w-44">
-              <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--gray-10)' }} aria-hidden="true" />
-              <label htmlFor="trace-search" className="sr-only">搜索事件名</label>
-              <input
-                id="trace-search"
-                type="search"
-                value={traceQuery}
-                onChange={(e) => setTraceQuery(e.target.value)}
-                placeholder="筛选事件名…"
-                className="ui-input-bare font-mono-num"
-              />
-            </div>
+            <SearchField id="trace-search" label="搜索事件名" placeholder="筛选事件名…"
+              value={traceQuery} onChange={setTraceQuery} width="w-44" mono
+            />
 
-            <Button variant="secondary" size="icon" aria-label="刷新诊断日志" loading={loading} onClick={() => { void loadAll() }}>
+            <Button size="icon" aria-label="刷新诊断日志" loading={loading} onClick={reload}>
               {!loading && <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
             </Button>
           </div>
@@ -329,7 +286,6 @@ export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => vo
               action={
                 (levelFilter !== 'all' || traceQuery) ? (
                   <Button
-                    variant="secondary"
                     size="sm"
                     onClick={() => {
                       setLevelFilter('all')
@@ -351,22 +307,21 @@ export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => vo
                       <Badge tone={LEVEL_TONE[tr.level] ?? 'neutral'} className="uppercase text-[10px]">
                         {tr.level}
                       </Badge>
-                      <span className="font-semibold truncate" style={{ color: 'var(--gray-12)' }} translate="no">
+                      <span className="font-semibold truncate text-ink" translate="no">
                         {tr.event}
                       </span>
-                      <span className="hidden sm:inline truncate" style={{ color: 'var(--gray-11)' }} translate="no">
+                      <span className="hidden sm:inline truncate text-muted" translate="no">
                         {tr.traceId}
                       </span>
                     </div>
-                    <time className="shrink-0 text-[11px]" style={{ color: 'var(--gray-11)' }}>
+                    <time className="shrink-0 text-[11px] text-muted">
                       {tr.createdAt?.slice(5, 19)}
                     </time>
                   </div>
                 }
               >
                 <pre
-                  className="p-3 rounded-[8px] text-[11px] font-mono-num overflow-x-auto m-0"
-                  style={{ backgroundColor: 'var(--surface-subtle)', color: 'var(--gray-11)' }}
+                  className="p-3 rounded-[8px] text-[11px] font-mono-num overflow-x-auto m-0 bg-inset text-muted"
                 >
                   {JSON.stringify(tr.data, null, 2)}
                 </pre>
@@ -380,55 +335,31 @@ export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => vo
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <form onSubmit={(e) => { void handleChangePwd(e) }} className="ui-panel p-5 space-y-4" noValidate>
           <div className="space-y-0.5">
-            <h2 className="text-[15px] font-semibold flex items-center gap-2">
-              <KeyRound className="w-4 h-4" style={{ color: 'var(--gray-11)' }} aria-hidden="true" />
+            <h2 className="panel-title flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-muted" aria-hidden="true" />
               修改管理后台口令
             </h2>
-            <p className="text-[12px]" style={{ color: 'var(--gray-11)' }}>
+            <p className="text-[12px] text-muted">
               更新后立即刷新当前会话凭证，旧口令即刻失效。
             </p>
           </div>
 
           <div className="space-y-3">
-            <div className="space-y-1">
-              <label htmlFor="cur-pwd" className="block text-[12px] font-medium">当前口令</label>
-              <input
-                ref={curPwdRef}
-                id="cur-pwd"
-                type="password"
-                autoComplete="current-password"
-                spellCheck={false}
-                value={curPwd}
-                onChange={(e) => {
-                  setCurPwd(e.target.value)
+            {[
+              { id: 'cur-pwd', label: '当前口令', autoComplete: 'current-password', value: curPwd, set: setCurPwd, ref: curPwdRef, placeholder: '输入当前口令…' },
+              { id: 'next-pwd', label: '新口令（至少 8 位）', autoComplete: 'new-password', value: nextPwd, set: setNextPwd, ref: nextPwdRef, placeholder: '输入新口令…' },
+            ].map(({ set, ...field }) => (
+              <LabeledInput key={field.id} {...field} type="password" spellCheck={false}
+                onChange={(value) => {
+                  set(value)
                   if (pwdErr) setPwdErr('')
                 }}
-                placeholder="输入当前口令…"
-                className="ui-input"
               />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="next-pwd" className="block text-[12px] font-medium">新口令（至少 8 位）</label>
-              <input
-                ref={nextPwdRef}
-                id="next-pwd"
-                type="password"
-                autoComplete="new-password"
-                spellCheck={false}
-                value={nextPwd}
-                onChange={(e) => {
-                  setNextPwd(e.target.value)
-                  if (pwdErr) setPwdErr('')
-                }}
-                placeholder="输入新口令…"
-                className="ui-input"
-              />
-            </div>
+            ))}
           </div>
 
           {pwdErr && (
-            <p role="alert" aria-live="polite" className="text-[12px]" style={{ color: 'var(--danger-fg)' }}>
+            <p role="alert" aria-live="polite" className="text-[12px] text-danger-ink">
               {pwdErr}
             </p>
           )}
@@ -441,15 +372,14 @@ export function UsageView({ botId, onWiped }: { botId: string; onWiped: () => vo
         </form>
 
         <div
-          className="ui-panel p-5 flex flex-col justify-between gap-4"
-          style={{ borderColor: 'var(--danger-border)' }}
+          className="ui-panel p-5 flex flex-col justify-between gap-4 border-danger-border"
         >
           <div className="space-y-2">
-            <h2 className="text-[15px] font-semibold flex items-center gap-2" style={{ color: 'var(--danger-fg)' }}>
+            <h2 className="panel-title flex items-center gap-2 text-danger-ink">
               <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
               危险操作：清空运行记忆
             </h2>
-            <p className="text-[13px] leading-relaxed" style={{ color: 'var(--gray-11)' }}>
+            <p className="text-[13px] leading-relaxed text-muted">
               将原子清空 <code translate="no">{botId}</code> 的对话历史、记忆池、人物关系、情绪来由、心事、作品与账本。
               <strong style={{ color: 'var(--gray-12)' }}>人设包、表情包图库与配置完好保留。</strong>
             </p>

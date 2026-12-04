@@ -1,6 +1,7 @@
 // 入站图片下载：大小与 MIME 护栏 + 可选落盘到本地 inbox（供后台回放，防止 QQ 外链过期）。
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readBoundedBytes } from '../http.ts'
 import type { ImagePart } from '../../shared/ports.ts'
 
 const MAX_BYTES = 5 * 1024 * 1024
@@ -22,6 +23,7 @@ export async function fetchInboundImages(
     maxCount?: number
     fetchImpl?: typeof fetch
     onFail?: (url: string, reason: string) => void
+    onLoaded?: (url: string) => void
   } = {},
 ): Promise<ImagePart[]> {
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch
@@ -31,9 +33,9 @@ export async function fetchInboundImages(
     try {
       const res = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) })
       if (!res.ok) { opts.onFail?.(url, `http_${res.status}`); continue }
-      const buf = Buffer.from(await res.arrayBuffer())
-      if (buf.byteLength === 0 || buf.byteLength > MAX_BYTES) {
-        opts.onFail?.(url, `bad_size_${buf.byteLength}`)
+      const { bytes: buf, received } = await readBoundedBytes(res.body, MAX_BYTES)
+      if (received === 0 || received > MAX_BYTES) {
+        opts.onFail?.(url, `bad_size_${received}`)
         continue
       }
       const rawType = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase()
@@ -52,6 +54,7 @@ export async function fetchInboundImages(
         }
       }
       out.push({ data: buf.toString('base64'), mimeType, name })
+      opts.onLoaded?.(url)
     } catch (e) {
       opts.onFail?.(url, (e as Error).message.slice(0, 80))
     }

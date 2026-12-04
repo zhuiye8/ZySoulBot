@@ -8,6 +8,7 @@ import type {
 } from '../../shared/ports.ts'
 import { nowLocal } from '../../shared/time.ts'
 import { NEGATIVE_AFFECT_KINDS } from '../body/engine.ts'
+import { detectIdentityBreak, type IdentitySubject } from '../persona/identity-guard.ts'
 
 export const TIER_HALFLIFE_H: Record<RetentionTier, number> = {
   fleeting: 6,
@@ -33,28 +34,33 @@ export function similarText(a: string, b: string): boolean {
   if (x.includes(y) || y.includes(x)) return true
   const sx = new Set(x)
   const sy = new Set(y)
-  let hit = 0
-  for (const ch of sy) if (sx.has(ch)) hit++
+  const hit = sharedGramCount(sx, sy)
   return Math.max(hit / Math.max(1, sy.size), hit / Math.max(1, sx.size)) >= 0.58
+}
+
+// 记忆检索与念头去重共用相同的 UTF-16 切片边界。
+export function characterGrams(text: string, width: number): Set<string> {
+  const grams = new Set<string>()
+  for (let i = 0; i <= text.length - width; i++) grams.add(text.slice(i, i + width))
+  return grams
+}
+
+export function sharedGramCount(a: Set<string>, b: Set<string>): number {
+  let count = 0
+  for (const gram of b) if (a.has(gram)) count++
+  return count
 }
 
 // v2.1 新颖度去重度量：3-gram Jaccard 相似度（用于拦截自产 L2 日记/随想/念头的模板化复读）
 export function trigramJaccard(a: string, b: string): number {
   const grams = (s: string): Set<string> => {
     const clean = s.replace(/[\s，。！？、,.!?；;：:"'「」（）()~～\-—]/g, '')
-    const out = new Set<string>()
-    if (clean.length < 3) {
-      if (clean) out.add(clean)
-      return out
-    }
-    for (let i = 0; i <= clean.length - 3; i++) out.add(clean.slice(i, i + 3))
-    return out
+    return clean.length > 0 && clean.length < 3 ? new Set([clean]) : characterGrams(clean, 3)
   }
   const g1 = grams(a)
   const g2 = grams(b)
   if (g1.size === 0 || g2.size === 0) return 0
-  let inter = 0
-  for (const g of g1) if (g2.has(g)) inter++
+  const inter = sharedGramCount(g1, g2)
   return inter / (g1.size + g2.size - inter)
 }
 
@@ -74,7 +80,7 @@ export function vagueOf(text: string, names: string[] = []): string {
 
 export function visibilityOf(
   item: MemoryItem,
-  ctx: { listener: string; tier: IntimacyTier; isGroup: boolean },
+  ctx: Audience,
 ): 'full' | 'vague' | 'no' {
   // P0-PRIV-01：群聊隐私边界必须先于 aboutSelf 快捷分支！私聊里的未授权私密/绝密内容绝不带进群聊
   if (
@@ -116,25 +122,68 @@ export function memoryStrength(item: MemoryItem, nowMs: number): number {
 function bigramOverlap(text: string, query: string): number {
   const grams = (s: string): Set<string> => {
     const clean = s.replace(/[\s，。！？、,.!?；;：:"'「」（）()~～]/g, '')
-    const out = new Set<string>()
-    for (let i = 0; i < clean.length - 1; i++) out.add(clean.slice(i, i + 2))
-    return out
+    return characterGrams(clean, 2)
   }
   const g1 = grams(text)
   const g2 = grams(query)
   if (g1.size === 0 || g2.size === 0) return 0
-  let hit = 0
-  for (const g of g2) if (g1.has(g)) hit++
-  return hit / g2.size
+  return sharedGramCount(g1, g2) / g2.size
+}
+
+interface Audience {
+  listener: string
+  tier: IntimacyTier
+  isGroup: boolean
+}
+
+interface VisibleMemory {
+  item: MemoryItem
+  text: string
+  visibility: 'full' | 'vague'
+}
+
+function withPrivateOwner(item: MemoryItem): MemoryItem | null {
+  if (item.source !== 'private' || item.about.length) return item
+  const owner = item.threadKey?.match(/^qq:private:(.+)$/)?.[1]
+  return owner ? { ...item, about: [owner] } : null
+}
+
+function selectVisible(
+  items: MemoryItem[],
+  audience: Audience,
+  limit: number,
+  nameOf: (userId: string) => string,
+  solo = false,
+): VisibleMemory[] {
+  const out: VisibleMemory[] = []
+  let hasInternal = false
+  for (const item of items) {
+    if (hasInternal && item.provenance === 'L2_internal') continue
+    const visibility = solo && !audience.isGroup ? 'full' : visibilityOf(item, audience)
+    if (visibility === 'no') continue
+    const text = visibility === 'full' ? item.text : vagueOf(item.text, item.about.flatMap((u) => [u, nameOf(u)]))
+    if (!text) continue
+    out.push({ item, text, visibility })
+    if (item.provenance === 'L2_internal') hasInternal = true
+    if (out.length >= limit) break
+  }
+  return out
 }
 
 const FACTUAL_QUERY_RE = /(几号|几点|哪天|地址|电话|密码|链接|网址|多少|怎么写|是什么|叫什么)/
 
 export class MemoryEngine {
   private store: SoulStore
+  private readonly getPersona?: () => IdentitySubject
 
-  constructor(store: SoulStore) {
+  constructor(store: SoulStore, getPersona?: () => IdentitySubject) {
     this.store = store
+    this.getPersona = getPersona
+  }
+
+  private readable(item: MemoryItem, persona: IdentitySubject | undefined): MemoryItem | null {
+    if (item.provenance === 'L2_internal' && detectIdentityBreak(item.text, persona)) return null
+    return withPrivateOwner(item)
   }
 
   remember(
@@ -165,10 +214,7 @@ export class MemoryEngine {
   // 精准、紧凑地捞取本轮相关记忆：
   // - P0-2 防火墙：对话召回 L2_internal 槽位硬封顶 ≤ 1 条；后台自主任务读取 L2 不累加 recallCount
   // - v2.1 反谄媚：负向心境/带心结时对负性相关记忆给予有界情绪一致加权（≤1.3×，纯事实询问豁免）
-  recallForTurn(ctx: {
-    listener: string
-    tier: IntimacyTier
-    isGroup: boolean
+  recallForTurn(ctx: Audience & {
     query: string
     now: Date
     limit?: number
@@ -183,11 +229,32 @@ export class MemoryEngine {
     const negativeMood = !isFactual && (Boolean(ctx.isStrained) || (ctx.valence !== undefined && ctx.valence < -0.15))
 
     const pool = new Map<string, MemoryItem>()
-    for (const m of this.store.searchMemories(ctx.query, 16)) pool.set(m.id, m)
-    for (const m of this.store.memoriesAbout(ctx.listener, 12)) pool.set(m.id, m)
-    for (const m of this.store.recentMemories(20)) pool.set(m.id, m)
+    const persona = this.getPersona?.()
+    for (const candidate of [
+      ...this.store.searchMemories(ctx.query, 16),
+      ...this.store.memoriesAbout(ctx.listener, 12),
+      ...this.store.recentMemories(20),
+    ]) {
+      const item = this.readable(candidate, persona)
+      if (item) pool.set(item.id, item)
+    }
+
+    // 同名不能用来确认第三人的身份。QQ 的 @账号 可直接定位，否则只认候选中唯一的称呼。
+    const names = new Map<string, string | null>()
+    const people = new Set([ctx.listener, ...[...pool.values()].flatMap((item) => item.about)])
+    for (const id of people) {
+      const name = ctx.nameOf(id).trim()
+      if (name) names.set(name, names.has(name) ? null : id)
+    }
+    const mentioned = new Set(ctx.query.match(/@[^\s，。？！、,!?]+/g)?.map((match) => match.slice(1)) ?? [])
+    const relevantPeople = new Set([ctx.listener])
+    for (const [name, id] of names) {
+      if (id && (mentioned.has(name) || (name !== id && name.length > 1 && ctx.query.includes(name)))) relevantPeople.add(id)
+    }
+    for (const id of people) if (mentioned.has(id)) relevantPeople.add(id)
 
     const ranked = [...pool.values()]
+      .filter((item) => item.source !== 'private' || item.about.some((id) => relevantPeople.has(id)))
       .map((item) => {
         const strength = memoryStrength(item, nowMs)
         const rel = bigramOverlap(item.text, ctx.query)
@@ -198,23 +265,16 @@ export class MemoryEngine {
         }
         // 轻微降低纯内部 L2 基础权重，保证一手外部/共享经历优先
         if (item.provenance === 'L2_internal') score *= 0.82
-        return { item, strength, score }
+        return { item, score }
       })
       .sort((a, b) => b.score - a.score)
 
     const lines: string[] = []
     const touchedIds: string[] = []
-    let l2Count = 0
-    for (const { item, strength } of ranked) {
-      if (item.provenance === 'L2_internal' && l2Count >= 1) continue
-      const vis = visibilityOf(item, { listener: ctx.listener, tier: ctx.tier, isGroup: ctx.isGroup })
-      if (vis === 'no') continue
+    const visible = selectVisible(ranked.map(({ item }) => item), ctx, limit, ctx.nameOf)
+    for (const { item, text: body, visibility: vis } of visible) {
+      const strength = memoryStrength(item, nowMs)
       const aboutSelf = item.about.length === 0 || item.about.includes(ctx.listener)
-      const body = vis === 'full'
-        ? item.text
-        : vagueOf(item.text, item.about.flatMap((u) => [u, ctx.nameOf(u)]))
-      if (!body) continue
-
       const day = item.createdAt.slice(0, 10)
       const provTag = item.provenance === 'L2_internal' ? '[随想] ' : ''
       const fuzzyTag = item.kind === 'experience' && strength < 0.35 ? '（过去有阵子了，细节记得有点模糊）' : ''
@@ -226,12 +286,10 @@ export class MemoryEngine {
         : ''
 
       lines.push(`- [${day}] ${provTag}${body}${fuzzyTag}${secretTag}${ownerTag}`)
-      if (item.provenance === 'L2_internal') l2Count++
       // P0-2：后台任务读取 L2_internal 绝不累加 recallCount（切断自循环保活）
       if (!(ctx.isBackground && item.provenance === 'L2_internal')) {
         touchedIds.push(item.id)
       }
-      if (lines.length >= limit) break
     }
 
     if (touchedIds.length > 0) {
@@ -242,35 +300,17 @@ export class MemoryEngine {
   }
 
   // P0-PRIV-01 统一披露检索入口（供 recall_memory 工具调用）：严格走与 recallForTurn 相同的 visibilityOf 边界
-  searchVisible(ctx: {
+  searchVisible(ctx: Audience & {
     query: string
-    listener: string
-    tier: IntimacyTier
-    isGroup: boolean
     solo?: boolean
     limit?: number
     nameOf?: (userId: string) => string
-  }): Array<{ item: MemoryItem; text: string; visibility: 'full' | 'vague' }> {
+  }): VisibleMemory[] {
     const limit = ctx.limit ?? 8
+    const persona = this.getPersona?.()
     const rawHits = this.store.searchMemories(ctx.query, Math.max(limit * 3, 18))
-    const out: Array<{ item: MemoryItem; text: string; visibility: 'full' | 'vague' }> = []
-    let l2Count = 0
-    const nameOf = ctx.nameOf ?? ((u: string) => u)
-    for (const item of rawHits) {
-      if (item.provenance === 'L2_internal' && l2Count >= 1) continue
-      const vis = ctx.solo && !ctx.isGroup
-        ? 'full'
-        : visibilityOf(item, { listener: ctx.listener, tier: ctx.tier, isGroup: ctx.isGroup })
-      if (vis === 'no') continue
-      const text = vis === 'full'
-        ? item.text
-        : vagueOf(item.text, item.about.flatMap((u) => [u, nameOf(u)]))
-      if (!text) continue
-      if (item.provenance === 'L2_internal') l2Count++
-      out.push({ item, text, visibility: vis })
-      if (out.length >= limit) break
-    }
-    return out
+    const hits = rawHits.map((item) => this.readable(item, persona)).filter((item) => item !== null)
+    return selectVisible(hits, ctx, limit, ctx.nameOf ?? ((userId) => userId), ctx.solo)
   }
 
   // 捞取与某人的共同故事（关系紧绷期暂时压低温情共同故事数量，且经过统一隐私披露过滤）

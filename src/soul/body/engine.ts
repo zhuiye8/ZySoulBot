@@ -10,6 +10,7 @@ import type {
   TimeSlot,
   Traits,
 } from '../../shared/ports.ts'
+import { EMOTION_KINDS } from '../../shared/ports.ts'
 import { nowLocal, todayLocal } from '../../shared/time.ts'
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v))
@@ -20,61 +21,23 @@ const DRIVE_TARGETS: Record<string, number> = {
   creative: 0.72,
 }
 
-const EFFECTS: Record<AffectKind, PAD> = {
-  praised: { p: +0.08, a: +0.03, d: +0.02 },
-  affection: { p: +0.12, a: +0.05, d: +0.03 },
-  curiosity: { p: +0.06, a: +0.1, d: +0.02 },
-  humor: { p: +0.07, a: +0.06, d: +0.01 },
-  annoyed: { p: -0.1, a: +0.08, d: +0.02 },
-  hurt: { p: -0.16, a: -0.02, d: -0.07 },
-  rejected: { p: -0.15, a: +0.07, d: -0.05 },
-  conflict: { p: -0.15, a: +0.12, d: +0.02 },
-  sadness: { p: -0.08, a: -0.06, d: -0.03 },
-  uneasy: { p: -0.07, a: +0.05, d: -0.05 },
-  guilty: { p: -0.1, a: +0.05, d: -0.06 },
-  boredom: { p: -0.03, a: -0.06, d: -0.01 },
-  neutral: { p: 0, a: 0, d: 0 },
+const EFFECTS: Record<AffectKind, { pad: PAD; valence: number; drives?: Record<string, number> }> = {
+  praised: { pad: { p: +0.08, a: +0.03, d: +0.02 }, valence: 1, drives: { companionship: -0.05 } },
+  affection: { pad: { p: +0.12, a: +0.05, d: +0.03 }, valence: 1, drives: { companionship: -0.1 } },
+  curiosity: { pad: { p: +0.06, a: +0.1, d: +0.02 }, valence: 1, drives: { curiosity: -0.12 } },
+  humor: { pad: { p: +0.07, a: +0.06, d: +0.01 }, valence: 1, drives: { creative: -0.06, companionship: -0.04 } },
+  annoyed: { pad: { p: -0.1, a: +0.08, d: +0.02 }, valence: -1, drives: { companionship: -0.09 } },
+  hurt: { pad: { p: -0.16, a: -0.02, d: -0.07 }, valence: -1, drives: { companionship: -0.14 } },
+  rejected: { pad: { p: -0.15, a: +0.07, d: -0.05 }, valence: -1, drives: { companionship: -0.12 } },
+  conflict: { pad: { p: -0.15, a: +0.12, d: +0.02 }, valence: -1, drives: { companionship: -0.14 } },
+  sadness: { pad: { p: -0.08, a: -0.06, d: -0.03 }, valence: -1, drives: { companionship: -0.04 } },
+  uneasy: { pad: { p: -0.07, a: +0.05, d: -0.05 }, valence: -1, drives: { companionship: -0.08 } },
+  guilty: { pad: { p: -0.1, a: +0.05, d: -0.06 }, valence: -1, drives: { companionship: +0.06 } },
+  boredom: { pad: { p: -0.03, a: -0.06, d: -0.01 }, valence: 0 },
+  neutral: { pad: { p: 0, a: 0, d: 0 }, valence: 0 },
 }
 
-const DRIVE_EFFECTS: Partial<Record<AffectKind, Record<string, number>>> = {
-  affection: { companionship: -0.1 },
-  praised: { companionship: -0.05 },
-  curiosity: { curiosity: -0.12 },
-  humor: { creative: -0.06, companionship: -0.04 },
-  annoyed: { companionship: -0.09 },
-  hurt: { companionship: -0.14 },
-  rejected: { companionship: -0.12 },
-  conflict: { companionship: -0.14 },
-  uneasy: { companionship: -0.08 },
-  guilty: { companionship: +0.06 },
-  sadness: { companionship: -0.04 },
-}
-
-const EVENT_VALENCE: Record<AffectKind, number> = {
-  praised: 1,
-  affection: 1,
-  curiosity: 1,
-  humor: 1,
-  annoyed: -1,
-  hurt: -1,
-  rejected: -1,
-  conflict: -1,
-  sadness: -1,
-  uneasy: -1,
-  guilty: -1,
-  boredom: 0,
-  neutral: 0,
-}
-
-export const NEGATIVE_AFFECT_KINDS = new Set<AffectKind>([
-  'annoyed',
-  'hurt',
-  'rejected',
-  'conflict',
-  'sadness',
-  'uneasy',
-  'guilty',
-])
+export const NEGATIVE_AFFECT_KINDS = new Set<AffectKind>(EMOTION_KINDS.filter((kind) => EFFECTS[kind].valence < 0))
 const PAD_KEYS = ['p', 'a', 'd'] as const
 const MAX_DAILY_INTERNAL_MOOD_DELTA = 0.05
 
@@ -85,6 +48,11 @@ export function timeSlotOf(now: Date): TimeSlot {
   if (h >= 14 && h < 18) return 'afternoon'
   if (h >= 18 && h < 22) return 'evening'
   return 'night'
+}
+
+function isLateNight(now: Date): boolean {
+  const hour = now.getHours()
+  return hour >= 23 || hour < 7
 }
 
 export class BodyEngine {
@@ -104,6 +72,17 @@ export class BodyEngine {
       N: traits?.N ?? 0.25,
     }
     this.baseline = baseline ?? { p: 0.2, a: -0.08, d: 0.1 }
+  }
+
+  private recentlyAwake(now: Date): boolean {
+    const age = now.getTime() - this.lastAwakeAtMs
+    return this.lastAwakeAtMs > 0 && age >= 0 && age < 20 * 60_000
+  }
+
+  private saveState(state: BodyState, now: Date): BodyState {
+    state.updatedAt = nowLocal(now)
+    this.store.saveBodyState(state)
+    return state
   }
 
   // P1-AFF-04：持久化单日 L2 内部心境改变量限额（±0.05/天），跨重启不重置，且覆盖内部活动完成与 life/desire 情绪评估
@@ -155,16 +134,14 @@ export class BodyEngine {
       s.drives[k] = clamp(decay(s.drives[k] ?? target, target, 12), 0, 1)
     }
 
-    const hour = now.getHours()
-    const isLateNight = hour >= 23 || hour < 7
-    const awakeDeltaMs = this.lastAwakeAtMs > 0 ? now.getTime() - this.lastAwakeAtMs : Number.POSITIVE_INFINITY
-    const recentlyAwake = Boolean(opts?.awake) || (awakeDeltaMs >= 0 && awakeDeltaMs < 20 * 60_000)
+    const night = isLateNight(now)
+    const recentlyAwake = Boolean(opts?.awake) || this.recentlyAwake(now)
 
     // 深夜无活动且近 20 分钟没有聊天耗能 → 视为正常睡眠，按 5 分钟 tick 持续恢复精力并偿还睡眠债
-    if (isLateNight && !s.activity && !recentlyAwake) {
+    if (night && !s.activity && !recentlyAwake) {
       s.energy = clamp(s.energy + dtHours * 0.14, 0.15, 0.95)
       s.sleepDebt = clamp(s.sleepDebt - dtHours * 0.18, 0, 1)
-    } else if (isLateNight) {
+    } else if (night) {
       s.energy = clamp(s.energy - dtHours * 0.08, 0.08, 1)
       s.sleepDebt = clamp(s.sleepDebt + dtHours * 0.07, 0, 1)
     } else {
@@ -174,24 +151,20 @@ export class BodyEngine {
     }
 
     s.lastTickAt = now.toISOString()
-    s.updatedAt = nowLocal(now)
-    this.store.saveBodyState(s)
-    return s
+    return this.saveState(s, now)
   }
 
   // 说话或执行重活真实消耗精力（深夜聊越久越困）
   spendEnergy(cost: number, now: Date = new Date()): BodyState {
     const s = this.tick(now, { awake: true })
     this.lastAwakeAtMs = now.getTime()
-    const hour = now.getHours()
-    const nightMult = hour >= 23 || hour < 7 ? 1.8 : 1
+    const night = isLateNight(now)
+    const nightMult = night ? 1.8 : 1
     s.energy = clamp(s.energy - Math.max(0, cost) * nightMult, 0.05, 1)
-    if (hour >= 23 || hour < 7) {
+    if (night) {
       s.sleepDebt = clamp(s.sleepDebt + cost * 0.9, 0, 1)
     }
-    s.updatedAt = nowLocal(now)
-    this.store.saveBodyState(s)
-    return s
+    return this.saveState(s, now)
   }
 
   // 情绪评估（支持对话与她自己的生活事件），持久化来由，重启不断片。
@@ -216,8 +189,8 @@ export class BodyEngine {
     const isInternal = inp.source === 'life' || inp.source === 'desire'
     for (const k of PAD_KEYS) {
       const before = s.pad[k]
-      s.pad[k] = clamp(s.pad[k] + eff[k] * m, -1, 1)
-      let moodDelta = eff[k] * m * moodRatio
+      s.pad[k] = clamp(s.pad[k] + eff.pad[k] * m, -1, 1)
+      let moodDelta = eff.pad[k] * m * moodRatio
       // v2.1 & P1-AFF-04 反自激限幅：纯内部 L2 活动对底色 mood.p 的单日累计改变量持久化封顶 ±0.05
       if (isInternal && k === 'p') {
         moodDelta = this.applyPersistentL2MoodDelta(s, moodDelta, now)
@@ -225,13 +198,12 @@ export class BodyEngine {
       s.mood[k] = clamp(s.mood[k] + moodDelta, -1, 1)
       applied[k] = Number((s.pad[k] - before).toFixed(3))
     }
-    const de = DRIVE_EFFECTS[kind] ?? {}
+    const de = eff.drives ?? {}
     for (const [k, dv] of Object.entries(de)) {
       s.drives[k] = clamp((s.drives[k] ?? 0.5) + dv * m, 0, 1)
     }
 
-    s.updatedAt = nowLocal(now)
-    this.store.saveBodyState(s)
+    this.saveState(s, now)
 
     if (kind !== 'neutral' && inp.text.trim()) {
       this.store.addEmotionCause({
@@ -260,8 +232,7 @@ export class BodyEngine {
       effects: def.effects,
     }
     s.activity = active
-    s.updatedAt = nowLocal(now)
-    this.store.saveBodyState(s)
+    this.saveState(s, now)
     return active
   }
 
@@ -308,8 +279,7 @@ export class BodyEngine {
     }
 
     s.activity = null
-    s.updatedAt = nowLocal(now)
-    this.store.saveBodyState(s)
+    this.saveState(s, now)
     return act
   }
 
@@ -339,10 +309,8 @@ export class BodyEngine {
     }
 
     // 2) 身体精力与睡眠债感受（客观陈述；深夜原本在休息时给出真实困意）
-    const hour = now.getHours()
-    const isLateNight = hour >= 23 || hour < 7
-    const awakeDeltaMs = this.lastAwakeAtMs > 0 ? now.getTime() - this.lastAwakeAtMs : Number.POSITIVE_INFINITY
-    const wasResting = isLateNight && !s.activity && !(awakeDeltaMs >= 0 && awakeDeltaMs < 20 * 60_000)
+    const night = isLateNight(now)
+    const wasResting = night && !s.activity && !this.recentlyAwake(now)
     if (wasResting) {
       lines.push('现在是深夜，你本来已经准备睡了，被消息吵醒还有点迷糊。')
     } else if (s.energy < 0.28 || s.sleepDebt > 0.65) {
@@ -394,7 +362,7 @@ export class BodyEngine {
   }
 
   private moodCongruent(s: BodyState, kind: AffectKind): number {
-    const v = EVENT_VALENCE[kind]
+    const v = EFFECTS[kind].valence
     if (v === 0) return 1
     const dev = s.mood.p - this.baseline.p
     return clamp(1 + 0.6 * dev * v, 0.55, 1.55)

@@ -1,4 +1,5 @@
 // Admin 后端上下文契约：供 src/admin/ 使用，避免反向依赖 src/app.ts（保持零循环依赖）。
+import type { Context, Env, Hono } from 'hono'
 import type { BotConfig } from '../shared/config.ts'
 import type { SingingPort, TransportPort, TtsPort } from '../shared/ports.ts'
 import type { Clock } from '../shared/time.ts'
@@ -31,4 +32,17 @@ export interface AdminContext {
   trustProxy?: boolean
   clock?: Clock
   getBot(id: string): AdminBotContext | undefined
+}
+
+export function botRoutes(app: Hono, ctx: AdminContext) {
+  return <P extends string>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: P,
+    handler: (c: Context<Env, P>, bot: AdminBotContext) => Response | Promise<Response>,
+  ): void => {
+    app.on(method, path, (c) => {
+      const bot = ctx.getBot(c.req.param('id') ?? '')
+      return bot ? handler(c, bot) : c.json({ error: 'Bot not found' }, 404)
+    })
+  }
 }

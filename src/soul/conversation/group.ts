@@ -1,8 +1,8 @@
 // 群聊在场感与门控：旁观节流、续话窗（不续期防刷屏）、图片暂存、插话分类与动态话轮等待。
 import { z } from 'zod'
 import type { ActiveActivity, ChatModel, SoulStore } from '../../shared/ports.ts'
-import { estimateCostCny } from '../agent/loop.ts'
-import type { PriceTable } from '../agent/loop.ts'
+import { completePrompt, parsePromptObject } from '../agent/model.ts'
+import type { PriceTable } from '../agent/model.ts'
 
 export const CHIME_KINDS = ['about_me', 'question', 'comfort', 'chat', 'noise'] as const
 export type ChimeKind = (typeof CHIME_KINDS)[number]
@@ -25,10 +25,12 @@ export interface GroupGateConfig {
   followUpMaxTurns?: number
 }
 
+export interface GroupImageRef { url: string; userId?: string; userName?: string }
+
 export class GroupPresence {
   private watch = new Map<string, { lastJudgeAt: number; sinceBotSpoke: number }>()
   private followUp = new Map<string, { startedAt: number; turns: number }>()
-  private recentImages = new Map<string, { urls: string[]; at: number }>()
+  private recentImages = new Map<string, { images: GroupImageRef[]; at: number }>()
   readonly cfg: Required<GroupGateConfig>
 
   constructor(cfg: GroupGateConfig = {}) {
@@ -44,14 +46,22 @@ export class GroupPresence {
   }
 
   noteGroupImages(threadKey: string, urls: string[], nowMs = Date.now()): void {
-    if (urls.length > 0) this.recentImages.set(threadKey, { urls, at: nowMs })
+    this.noteImageBatch(threadKey, urls.map((url) => ({ url })), nowMs)
   }
 
   takeRecentImages(threadKey: string, nowMs = Date.now(), maxAgeMs = 120_000): string[] {
+    return this.takeImageBatch(threadKey, nowMs, maxAgeMs).map((item) => item.url)
+  }
+
+  noteImageBatch(threadKey: string, images: GroupImageRef[], nowMs: number): void {
+    if (images.length) this.recentImages.set(threadKey, { images, at: nowMs })
+  }
+
+  takeImageBatch(threadKey: string, nowMs: number, maxAgeMs = 120_000): GroupImageRef[] {
     const entry = this.recentImages.get(threadKey)
     if (!entry) return []
     this.recentImages.delete(threadKey)
-    return nowMs - entry.at <= maxAgeMs ? entry.urls : []
+    return nowMs - entry.at <= maxAgeMs ? entry.images : []
   }
 
   noteBotSpoke(threadKey: string, userId: string, nowMs = Date.now()): void {
@@ -138,28 +148,16 @@ export async function decideGroupChime(
   const user = `${inp.recentText ? `刚才群里聊到：\n${inp.recentText}\n\n` : ''}焦点（${inp.speakerName} 刚说的）：「${inp.currentText}」${busyNote}`
 
   try {
-    const res = await deps.model.complete({
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-      reasoningEffort: 'low',
+    const content = await completePrompt(deps.model, deps.store, {
+      scene: 'group_chime',
+      system,
+      user,
       temperature: 0,
       signal,
+      priceTable: deps.priceTable,
     })
-    deps.store.recordTokens({
-      scene: 'group_chime',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
-    const m = res.content.match(/\{[\s\S]*\}/)
-    if (!m) return null
-    const parsed = ChimeVerdictSchema.safeParse(JSON.parse(m[0]))
-    if (!parsed.success) return null
+    const parsed = parsePromptObject(content, ChimeVerdictSchema)
+    if (!parsed?.success) return null
     const { kind, mentionSpeaker } = parsed.data
     // 刚说过话且不是叫她 → 不抢话；正在忙或与发言者关系有疙瘩时降低主动插话倾向
     let speak = inp.sinceBotSpoke < 3 && kind !== 'about_me' ? 0 : CHIME_SCORES[kind]
@@ -193,28 +191,16 @@ export async function decideShouldWait(
   // 明显以句末收尾词结束时直接不等（0 token 快捷判定）
   if (/(?:好的|行|谢谢|哈哈+|拜拜|晚安|收到)[。！？!?~～]*$/.test(inp.pending.trim())) return false
   try {
-    const res = await deps.model.complete({
-      messages: [
-        { role: 'system', content: '判断群里刚发出的话是否明显还没说完（停在半句、正在连续补充）。只输出 JSON：{"wait":true|false}' },
-        { role: 'user', content: `${inp.recent ? `前文：\n${inp.recent}\n\n` : ''}刚收到：\n${inp.pending}` },
-      ],
-      reasoningEffort: 'low',
+    const content = await completePrompt(deps.model, deps.store, {
+      scene: 'batch_wait',
+      system: '判断群里刚发出的话是否明显还没说完（停在半句、正在连续补充）。只输出 JSON：{"wait":true|false}',
+      user: `${inp.recent ? `前文：\n${inp.recent}\n\n` : ''}刚收到：\n${inp.pending}`,
       temperature: 0,
       signal,
+      priceTable: deps.priceTable,
     })
-    deps.store.recordTokens({
-      scene: 'batch_wait',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
-    const m = res.content.match(/\{[\s\S]*\}/)
-    if (!m) return false
-    const parsed = ShouldWaitSchema.safeParse(JSON.parse(m[0]))
-    return parsed.success && parsed.data.wait
+    const parsed = parsePromptObject(content, ShouldWaitSchema)
+    return parsed?.success === true && parsed.data.wait
   } catch {
     return false
   }

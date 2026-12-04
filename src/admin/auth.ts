@@ -1,6 +1,7 @@
 // 管理后台安全认证：异步 scrypt 密码哈希 + HMAC-SHA256 会话 Cookie + CSRF Token + 登录防爆破限流（单 IP + 全局 + 并发保护）。
 import { createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { tightenPermissions, writeAtomicSecure } from '../storage/secure-file.ts'
 import { dirname, join } from 'node:path'
 
 interface StoredAuth {
@@ -41,23 +42,6 @@ function safeEqualHex(a: string, b: string): boolean {
   const bb = Buffer.from(b, 'utf8')
   if (ba.length !== bb.length) return false
   return timingSafeEqual(ba, bb)
-}
-
-function tightenPermissions(filePath: string): void {
-  try {
-    chmodSync(filePath, 0o600)
-  } catch {
-    // Windows 忽略 chmod
-  }
-}
-
-function writeAtomicSecure(filePath: string, content: string): void {
-  mkdirSync(dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-  writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  tightenPermissions(tmp)
-  renameSync(tmp, filePath)
-  tightenPermissions(filePath)
 }
 
 export class AdminAuthManager {
@@ -168,18 +152,7 @@ export class AdminAuthManager {
     if (!this.verifyPassword(currentPassword)) return { ok: false, error: '当前密码不正确' }
     if (nextPassword.length < 8) return { ok: false, error: '新密码至少 8 位' }
     const salt = randomBytes(16).toString('hex')
-    this.state = {
-      salt,
-      hash: hashPasswordSync(nextPassword, salt),
-      secret: randomBytes(32).toString('hex'),
-      updatedAt: new Date().toISOString(),
-    }
-    this.persist()
-    const initPwdFile = join(dirname(this.filePath), 'admin-initial-password.txt')
-    if (existsSync(initPwdFile)) {
-      try { rmSync(initPwdFile, { force: true }) } catch { /* ignore */ }
-    }
-    return { ok: true }
+    return this.installPassword(salt, hashPasswordSync(nextPassword, salt))
   }
 
   async changePasswordAsync(currentPassword: string, nextPassword: string): Promise<{ ok: boolean; error?: string }> {
@@ -188,7 +161,10 @@ export class AdminAuthManager {
     if (!check.ok) return { ok: false, error: '当前密码不正确' }
     if (nextPassword.length < 8) return { ok: false, error: '新密码至少 8 位' }
     const salt = randomBytes(16).toString('hex')
-    const hash = await hashPasswordAsync(nextPassword, salt)
+    return this.installPassword(salt, await hashPasswordAsync(nextPassword, salt))
+  }
+
+  private installPassword(salt: string, hash: string): { ok: true } {
     this.state = {
       salt,
       hash,

@@ -10,6 +10,16 @@ import type {
 import type { PersonaPack } from '../soul/persona/pack.ts'
 import { intimacyTierOf, MemoryEngine } from '../soul/memory/engine.ts'
 
+// 普通字符串参数只需给出说明，枚举和嵌套参数保留完整的 JSON Schema。
+export function toolSpec(
+  name: string, description: string, fields: Record<string, string | Record<string, unknown>> = {}, required?: string[],
+): ToolSpec {
+  const properties = Object.fromEntries(Object.entries(fields).map(([key, value]) =>
+    [key, typeof value === 'string' ? { type: 'string', description: value } : value],
+  ))
+  return { name, description, parameters: { type: 'object', properties, ...(required ? { required } : {}) } }
+}
+
 function canonicalizeJson(val: unknown): unknown {
   if (Array.isArray(val)) return val.map(canonicalizeJson)
   if (val && typeof val === 'object') {
@@ -62,21 +72,13 @@ export function registerSelfExplorationTools(
   registry: InMemoryToolRegistry,
   deps: { store: SoulStore; persona: PersonaPack; memory?: MemoryEngine },
 ): void {
-  const memory = deps.memory ?? new MemoryEngine(deps.store)
+  const memory = deps.memory ?? new MemoryEngine(deps.store, () => deps.persona)
 
   registry.register({
     layer: 'explore',
-    spec: {
-      name: 'recall_memory',
-      description: '从自己的长期记忆里按关键词翻找以前发生过的事或别人说过的话。',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: '想回忆的关键词（人名、地点、事件）' },
-        },
-        required: ['query'],
-      },
-    },
+    spec: toolSpec('recall_memory', '从自己的长期记忆里按关键词翻找以前发生过的事或别人说过的话。', {
+      query: '想回忆的关键词（人名、地点、事件）',
+    }, ['query']),
     async execute(args, ctx) {
       const { query } = RecallArgsSchema.parse(args)
       const rel = ctx.userId ? deps.store.getRelation(ctx.userId) : null
@@ -106,17 +108,9 @@ export function registerSelfExplorationTools(
 
   registry.register({
     layer: 'explore',
-    spec: {
-      name: 'read_worldview',
-      description: '翻看自己世界里某个地点、人物或概念的记忆细节。',
-      parameters: {
-        type: 'object',
-        properties: {
-          topic: { type: 'string', description: '想查的世界词条，例如 须弥、世界树、教令院' },
-        },
-        required: ['topic'],
-      },
-    },
+    spec: toolSpec('read_worldview', '翻看自己世界里某个地点、人物或概念的记忆细节。', {
+      topic: '想查的地点、人物或概念的名称',
+    }, ['topic']),
     async execute(args) {
       const { topic } = WorldviewArgsSchema.parse(args)
       const matched = deps.persona.worldSections.filter(

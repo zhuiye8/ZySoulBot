@@ -1,5 +1,7 @@
 // OneBot11（NapCat）正向 WebSocket 适配器：收发消息、气泡拆泡、轻动作（贴表情/戳一戳）、断线退避重连。
 import WebSocket from 'ws'
+import { setTimeout as delay } from 'node:timers/promises'
+import { PartialTextDeliveryError } from '../../shared/errors.ts'
 import type {
   IncomingMessage,
   LightAction,
@@ -71,8 +73,9 @@ export function createOneBot11Transport(opts: OneBot11Options): TransportPort {
       const p = pending.get(data.echo)!
       pending.delete(data.echo)
       clearTimeout(p.timer)
-      if (data.status === 'failed') p.reject(new Error(String(data.message ?? data.wording ?? 'action failed')))
-      else p.resolve(data.data)
+      if (data.status === 'failed' || (typeof data.retcode === 'number' && data.retcode !== 0)) {
+        p.reject(new Error(String(data.message ?? data.wording ?? 'action failed')))
+      } else p.resolve(data.data)
       return
     }
 
@@ -140,22 +143,20 @@ export function createOneBot11Transport(opts: OneBot11Options): TransportPort {
         ? opts.wsFactory(opts.url, headers)
         : new WebSocket(opts.url, { headers })
       ws = sock
-      let settled = false
-      const settle = (): void => { if (!settled) { settled = true; resolve() } }
 
       sock.on('open', () => {
         attempts = 0
         opts.onLog?.('info', `OneBot11 connected: ${opts.url}`)
-        settle()
+        resolve()
       })
       sock.on('message', handleRaw)
       sock.on('error', (err) => {
         opts.onLog?.('warn', `OneBot11 ws error: ${err.message}`)
-        settle()
+        resolve()
       })
       sock.on('close', () => {
         if (ws === sock) ws = null
-        settle()
+        resolve()
         if (closed) return
         attempts += 1
         const waitMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(5, attempts - 1)))
@@ -181,17 +182,14 @@ export function createOneBot11Transport(opts: OneBot11Options): TransportPort {
       await connect()
     },
     async send(target: SendTarget, payload: SendPayload): Promise<void> {
-      if (payload.type === 'image' && payload.url) {
-        await sendRawSegments(target, [{ type: 'image', data: { file: payload.url } }])
-        return
-      }
-      if (payload.type === 'record' && payload.url) {
-        await sendRawSegments(target, [{ type: 'record', data: { file: payload.url } }])
+      if ((payload.type === 'image' || payload.type === 'record') && payload.url) {
+        await sendRawSegments(target, [{ type: payload.type, data: { file: payload.url } }])
         return
       }
       const text = (payload.text ?? '').trim()
       if (!text) return
       const bubbles = payload.instant ? [text] : splitReply(text)
+      if (!bubbles.length) throw new Error('No text left to deliver after QQ formatting')
       for (let i = 0; i < bubbles.length; i++) {
         const segs: Array<{ type: string; data: Record<string, unknown> }> = []
         if (i === 0 && target.messageType === 'group' && payload.mentionUserId) {
@@ -200,9 +198,14 @@ export function createOneBot11Transport(opts: OneBot11Options): TransportPort {
         } else {
           segs.push({ type: 'text', data: { text: bubbles[i]! } })
         }
-        await sendRawSegments(target, segs)
+        try {
+          await sendRawSegments(target, segs)
+        } catch (error) {
+          if (i === 0) throw error
+          throw new PartialTextDeliveryError(bubbles.slice(0, i).join('\n\n'), error)
+        }
         if (i < bubbles.length - 1 && bubbleDelayMs > 0) {
-          await new Promise((r) => setTimeout(r, bubbleDelayMs))
+          await delay(bubbleDelayMs)
         }
       }
     },

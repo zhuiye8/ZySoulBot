@@ -1,6 +1,7 @@
 // Hono 管理后台组合入口：统一鉴权 + CSRF 防护 + 静态 SPA 托管（web/dist）。
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
+import { serveFile } from './files.ts'
 import { Hono } from 'hono'
 import { serve } from '@hono/node-server'
 import { AdminAuthManager, parseCookie, SESSION_COOKIE_NAME } from './auth.ts'
@@ -88,14 +89,7 @@ export function createAdminApp(ctx: AdminContext): AdminAppBundle {
     const ext = extname(filePath).toLowerCase()
     const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream'
     const isAsset = c.req.path.startsWith('/assets/')
-    const bytes = readFileSync(filePath)
-    return new Response(new Uint8Array(bytes), {
-      status: 200,
-      headers: {
-        'Content-Type': mime,
-        'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
-      },
-    })
+    return serveFile(filePath, mime, isAsset ? 'public, max-age=31536000, immutable' : 'no-cache')
   })
 
   return { app, auth }

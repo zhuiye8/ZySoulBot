@@ -95,16 +95,27 @@ export interface ToolRunContext {
   userName: string
   groupId?: string | null
   messageId?: string
+  pendingReplyId?: number
+  /** One-based position among successful calls to this named tool in the current turn. */
+  toolOrdinal?: number
   isGroup: boolean
   solo: boolean
   now: Date
   signal?: AbortSignal
 }
 
+export interface ToolArtifact {
+  kind: 'work' | 'capability'
+  id: string
+}
+
 export interface ToolRunResult {
   output: string
+  /** A user-visible outcome, available only after execution. Complete answers can end a single-tool chat step. */
+  chatReply?: { text: string; completesRequest: boolean }
   /** 折叠进长期历史的极简一行摘要（避免几千字网页/日志反复计费） */
   foldSummary?: string
+  artifact?: ToolArtifact
   isError?: boolean
 }
 
@@ -305,16 +316,11 @@ export interface ActivityDef {
   source?: string
 }
 
-export interface ActiveActivity {
-  id: string
-  label: string
-  place: string
+export interface ActiveActivity extends Pick<ActivityDef, 'id' | 'label' | 'place' | 'yields' | 'effects'> {
   thinking: string
   thinkingAt: string
   startedAt: string
   endsAt: string
-  yields: 'sight' | 'none'
-  effects?: ActivityEffects
 }
 
 export interface BodyState {
@@ -365,6 +371,8 @@ export interface DesireRecord {
   strength: number
   thoughtCount: number
   progressNote: string | null
+  /** 预算触发延期前已经登记的产物，用于下次续接时核验。 */
+  deferredArtifacts?: ToolArtifact[] | null
   aboutUser: string | null
   parentId: string | null
   /** 最近一次真实推进时间戳（与 tick 时间分离，防止卡死任务被无限续期 TTL） */
@@ -424,21 +432,18 @@ export interface WorkRecord {
   title: string
   content: string
   mediaPath: string | null
-  status: 'draft' | 'generating' | 'ready_undelivered' | 'ready' | 'failed'
+  status: 'draft' | 'generating' | 'ready_undelivered' | 'ready' | 'failed_undelivered' | 'failed'
   externalTaskId: string | null
   forUser: string | null
+  deliveryThreadKey?: string
   moodNote: string | null
   createdAt: string
 }
 
-export interface TokenLedgerEntry {
+export interface TokenLedgerEntry extends Omit<TokenUsage, 'totalTokens'> {
   id?: number
   scene: string
   model: string
-  inputTokens: number
-  cachedTokens: number
-  outputTokens: number
-  reasoningTokens: number
   estCostCny: number
   createdAt?: string
 }
@@ -453,9 +458,15 @@ export interface TraceEntry {
 }
 
 // ── 统一存储仓储契约（由 src/storage/sqlite-store.ts 实现）──────────────
+export type NewEntry<T extends { id: number; createdAt: string }> =
+  Omit<T, 'id' | 'createdAt'> & Partial<Pick<T, 'createdAt'>>
+
+type MemoryDefaults = 'id' | 'createdAt' | 'provenance' | 'validFrom' | 'validUntil' | 'supersededBy'
+export type NewMemory = Omit<MemoryItem, MemoryDefaults | 'recallCount' | 'lastRecalledAt'> & Partial<Pick<MemoryItem, MemoryDefaults>>
+
 export interface SoulStore {
   // 对话消息
-  appendMessage(msg: Omit<StoredMessage, 'id' | 'createdAt'> & { createdAt?: string }): StoredMessage
+  appendMessage(msg: NewEntry<StoredMessage>): StoredMessage
   recentMessages(threadKey: string, limit: number): StoredMessage[]
   listThreads(limit?: number): Array<{ threadKey: string; messageCount: number; lastAt: string; lastContent: string }>
   countMessages(threadKey: string): number
@@ -463,16 +474,7 @@ export interface SoulStore {
   lastUserContactAt(userId: string): string | null
 
   // 记忆池 + FTS5 检索（支持双时态 valid_until 与认知溯源 provenance）
-  addMemory(
-    item: Omit<MemoryItem, 'id' | 'recallCount' | 'lastRecalledAt' | 'createdAt' | 'provenance' | 'validFrom' | 'validUntil' | 'supersededBy'> & {
-      id?: string
-      createdAt?: string
-      provenance?: MemoryProvenance
-      validFrom?: string
-      validUntil?: string | null
-      supersededBy?: string | null
-    },
-  ): MemoryItem
+  addMemory(item: NewMemory): MemoryItem
   searchMemories(query: string, limit: number): MemoryItem[]
   recentMemories(limit: number): MemoryItem[]
   memoriesAbout(userId: string, limit: number): MemoryItem[]
@@ -488,7 +490,7 @@ export interface SoulStore {
   // 身心状态与情绪来由
   getBodyState(): BodyState | null
   saveBodyState(state: BodyState): void
-  addEmotionCause(cause: Omit<EmotionCause, 'id' | 'createdAt'> & { createdAt?: string }): EmotionCause
+  addEmotionCause(cause: NewEntry<EmotionCause>): EmotionCause
   recentEmotionCauses(limit: number): EmotionCause[]
 
   // 欲望与审批
@@ -503,7 +505,7 @@ export interface SoulStore {
   addSchedule(item: ScheduleRecord): void
   dueSchedules(nowIso: string, kind?: 'reminder' | 'promise'): ScheduleRecord[]
   updateScheduleStatus(id: string, status: ScheduleRecord['status']): void
-  addPendingReply(item: Omit<PendingReply, 'id' | 'createdAt'> & { createdAt?: string }): void
+  addPendingReply(item: NewEntry<PendingReply>): void
   takePendingReplies(): PendingReply[]
   listPendingReplies(): PendingReply[]
   removePendingReply(id: number): boolean
@@ -528,7 +530,7 @@ export interface SoulStore {
   }
   tokenDailySeries(days?: number): Array<{ day: string; calls: number; input: number; cached: number; output: number; costCny: number }>
   logTrace(entry: TraceEntry): void
-  recentTraces(limit: number): TraceEntry[]
+  recentTraces(limit: number, event?: string): TraceEntry[]
 
   // 一键清空单 bot 运行记忆（不动人设）
   wipeRuntimeData(): void

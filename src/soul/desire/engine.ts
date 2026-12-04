@@ -14,12 +14,24 @@ import type {
 } from '../../shared/ports.ts'
 import { nowLocal, timeHHMM } from '../../shared/time.ts'
 import type { BodyEngine } from '../body/engine.ts'
-import { trigramJaccard } from '../memory/engine.ts'
-import type { PersonaPack } from '../persona/pack.ts'
-import { estimateCostCny } from '../agent/loop.ts'
-import type { PriceTable } from '../agent/loop.ts'
+import { characterGrams, sharedGramCount } from '../memory/engine.ts'
+import { personaIdentity, type PersonaPack } from '../persona/pack.ts'
+import { detectIdentityBreak, type IdentitySubject } from '../persona/identity-guard.ts'
+import { completePrompt, parsePromptObject } from '../agent/model.ts'
+import type { PriceTable } from '../agent/model.ts'
+import { BudgetDeferredError, type BudgetGuard } from '../governance/budget.ts'
 
 const ACTIVE_STAGES: DesireStage[] = ['seed', 'active', 'waiting_credential', 'waiting_approval', 'in_progress']
+const CLOSED_STAGES: DesireStage[] = ['fulfilled', 'faded', 'abandoned']
+const TOPIC_COOLDOWN_MS = 72 * 3_600_000
+const TOPIC_FILLERS = /(?:我(?:想|打算|希望|试着|曾经|曾|刚才|刚刚|刚|已经|又)|想要|把那只|把这只|那只|这只|这个|那个|一只|一个|一些|一点|关于|围绕|看看|看一看|在哪里|怎么|如何|试试看|试试|再|一下|的|把|给|为|[\p{P}\p{Z}\s])+/u
+const TOPIC_GOALS = [
+  ['writing', /写(?:一?(?:篇|首|份)|诗|歌|歌词|日记|笔记)|填词|谱曲/u],
+  ['finish', /涂色|上色|刷漆|染色|打磨表面|画画|画一/u],
+  ['sharing', /送给|当礼物|寄给|转赠|分享给/u],
+  ['mechanism', /拆开|拆下|修好|修理|缩小|调紧|卡住|关节|转轴|铰链|榫头|榫卯/u],
+] as const
+const TOPIC_ACTIONS = /拆开|拆下|修好|修理|缩小|调紧|卡住|涂色|上色|刷漆|染色|打磨表面|写(?:一?(?:篇|首|份)|诗|歌|歌词|日记|笔记)|填词|谱曲|送给|当礼物|寄给|转赠|研究|检查|修改|制作|调整|测试|观察|整理|了解|学习|做一?/gu
 
 // ── 去重：双向二元组覆盖率 ─────────────────────────────────────────────
 function normalizeWant(s: string): string {
@@ -36,17 +48,33 @@ export function sameWant(a: string, b: string): boolean {
   if (!na || !nb) return false
   if (na === nb) return true
   if (na.length < 3 || nb.length < 3) return false
-  const grams = (s: string): Set<string> => {
-    const out = new Set<string>()
-    for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2))
-    return out
-  }
-  const gx = grams(na)
-  const gy = grams(nb)
-  if (gx.size === 0 || gy.size === 0) return false
-  let hit = 0
-  for (const g of gy) if (gx.has(g)) hit += 1
+  const gx = characterGrams(na, 2)
+  const gy = characterGrams(nb, 2)
+  const hit = sharedGramCount(gx, gy)
   return Math.max(hit / gx.size, hit / gy.size) >= 0.6
+}
+
+function topicOf(text: string) {
+  const goal = TOPIC_GOALS.find(([, re]) => re.test(text))?.[0]
+  const chunks = text.toLowerCase().replace(TOPIC_ACTIONS, ' ').split(TOPIC_FILLERS).filter((part) => part.length >= 2)
+  const grams = new Set(chunks.flatMap((part) => [...characterGrams(part, 2)]))
+  return { goal, chunks, grams }
+}
+
+export function sameTopic(a: string, b: string): boolean {
+  const normalized = normalizeWant(a)
+  if (normalized && normalized === normalizeWant(b)) return true
+  const left = topicOf(a)
+  const right = topicOf(b)
+  if (left.goal && right.goal && left.goal !== right.goal) return false
+  const [leftObject] = left.chunks
+  const [rightObject] = right.chunks
+  if (!leftObject || !rightObject) return false
+  // 同部件的改造不等于同主题，先确认对象，再比较明确目标或核心词重叠。
+  if (leftObject !== rightObject && !leftObject.includes(rightObject) && !rightObject.includes(leftObject)) return false
+  if (left.goal && left.goal === right.goal) return true
+  const shared = sharedGramCount(left.grams, right.grams)
+  return shared / Math.max(left.grams.size, right.grams.size) >= 0.6
 }
 
 // ── 硬安全门（代码层强制，绝不靠 prompt 嘱托）──────────────────────────
@@ -158,8 +186,24 @@ export class DesireEngine {
     return this.store.listDesires(ACTIVE_STAGES)
   }
 
+  private recentlyClosed(now: Date): DesireRecord[] {
+    const since = now.getTime() - TOPIC_COOLDOWN_MS
+    return this.store.listDesires(CLOSED_STAGES)
+      .map((desire) => ({ desire, time: Date.parse(desire.updatedAt.replace(' ', 'T')) }))
+      .filter(({ time }) => time >= since && time <= now.getTime())
+      .sort((a, b) => b.time - a.time)
+      .map(({ desire }) => desire)
+  }
+
   save(desire: DesireRecord): void {
     this.store.upsertDesire(desire)
+  }
+
+  // 只有实际推进才同时刷新存续期限和更新时间。
+  saveProgress(desire: DesireRecord, stamp: string): void {
+    desire.lastProgressAt = stamp
+    desire.updatedAt = stamp
+    this.save(desire)
   }
 
   // P1-STATE-01：进程重启或异常中断后恢复遗留的 in_progress 任务，避免永久卡死占用名额
@@ -173,6 +217,7 @@ export class DesireEngine {
       const ageMs = Number.isFinite(progressRef) ? Math.max(0, nowMs - progressRef) : 0
       if (ageMs > this.ttlMs) {
         d.stage = 'faded'
+        d.deferredArtifacts = undefined
         d.progressNote = '上次推进中断且已过时效，自然淡去'
       } else {
         d.stage = 'active'
@@ -198,31 +243,28 @@ export class DesireEngine {
     strength?: number
     aboutUser?: string | null
     parentId?: string | null
+    persona?: IdentitySubject
     now?: Date
   }): DesireRecord | null {
     const want = inp.want.trim()
     const why = inp.why.trim()
     if (!want || !why) return null
+    const persona = inp.persona
+    if (detectIdentityBreak(want, persona) || detectIdentityBreak(why, persona)) return null
     if (/用户希望|为了让他满意|讨好|取悦/.test(`${want}${why}`)) return null
 
     const now = inp.now ?? new Date()
+    if (this.recentlyClosed(now).some((d) => sameTopic(d.want, want))) return null
     const stamp = nowLocal(now)
     const cur = this.active()
-    const existing = cur.find((d) => sameWant(d.want, want))
+    const existing = cur.find((d) => sameTopic(d.want, want) && !detectIdentityBreak(d.want, persona) && !detectIdentityBreak(d.why, persona))
     if (existing) {
+      if (inp.source === 'wander') return existing
       existing.thoughtCount += 1
       existing.strength = Math.min(1, Math.max(existing.strength, inp.strength ?? 0.5) + 0.06)
       existing.why = why || existing.why
-      existing.lastProgressAt = stamp
-      existing.updatedAt = stamp
-      this.store.upsertDesire(existing)
+      this.saveProgress(existing, stamp)
       return existing
-    }
-
-    // v2.1 新颖度门禁：若刚做完/淡去/放弃的近 10 条念头里已有高度相似内容（Jaccard > 0.65），拦截复读
-    const recentClosed = this.store.listDesires(['fulfilled', 'faded', 'abandoned']).slice(0, 10)
-    if (recentClosed.some((d) => trigramJaccard(d.want, want) > 0.65)) {
-      return null
     }
 
     const strength = Math.max(0.1, Math.min(1, inp.strength ?? 0.5))
@@ -230,6 +272,7 @@ export class DesireEngine {
       const weakest = cur.reduce((a, b) => (a.strength <= b.strength ? a : b))
       if (weakest.strength >= strength) return null
       weakest.stage = 'faded'
+      weakest.deferredArtifacts = undefined
       weakest.progressNote = '被更强的念头挤掉了'
       weakest.updatedAt = stamp
       this.store.upsertDesire(weakest)
@@ -269,6 +312,7 @@ export class DesireEngine {
       const progressAgeMs = Number.isFinite(progressMs) ? Math.max(0, nowMs - progressMs) : 0
       if (progressAgeMs > this.ttlMs) {
         d.stage = 'faded'
+        d.deferredArtifacts = undefined
         d.progressNote = '这些天没有实质推进，慢慢淡了'
         d.updatedAt = stamp
         this.store.upsertDesire(d)
@@ -308,9 +352,7 @@ export class DesireEngine {
       d.stage = 'active'
       d.blocker = null
       d.progressNote = `需要的凭证「${credName}」已经填好了，可以接着做`
-      d.lastProgressAt = stamp
-      d.updatedAt = stamp
-      this.store.upsertDesire(d)
+      this.saveProgress(d, stamp)
       resumed.push(d)
     }
     return resumed
@@ -318,10 +360,12 @@ export class DesireEngine {
 
   // 单步成型：一次冷工程判断把 seed 翻成明确出口（体验 / 创作 / 社交 / 造技能含规格），绝不做两遍翻译。
   async shapeSeeds(
-    deps: { model: ChatModel; readyCredentials: string[]; priceTable?: PriceTable },
-    opts: { traceId: string; now?: Date; signal?: AbortSignal },
+    deps: { model: ChatModel; readyCredentials: string[]; priceTable?: PriceTable; persona?: IdentitySubject },
+    opts: { traceId: string; now?: Date; signal?: AbortSignal; budgetGuard?: BudgetGuard },
   ): Promise<number> {
-    const seeds = this.store.listDesires(['seed']).slice(0, 6)
+    const seeds = this.store.listDesires(['seed'])
+      .filter((d) => !detectIdentityBreak(d.want, deps.persona) && !detectIdentityBreak(d.why, deps.persona))
+      .slice(0, 6)
     if (seeds.length === 0) return 0
     const now = opts.now ?? new Date()
     const caps = this.store.listCapabilities().filter((c) => c.status === 'active')
@@ -349,27 +393,17 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
 {"items":[{"id":"...","exitKind":"experience|create_work|social|build_skill","skillAction":"reuse|extend|create","skillName":"english-kebab","basedOn":"可选","spec":"纯功能输入输出","needsCredential":false,"blocker":null}]}`
 
     try {
-      const res = await deps.model.complete({
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-        reasoningEffort: 'low',
+      const content = await completePrompt(deps.model, this.store, {
+        scene: 'desire_shape',
+        system,
+        user,
         temperature: 0.2,
         signal: opts.signal,
+        priceTable: deps.priceTable,
+        budgetGuard: opts.budgetGuard,
       })
-      this.store.recordTokens({
-        scene: 'desire_shape',
-        model: res.model,
-        inputTokens: res.usage.inputTokens,
-        cachedTokens: res.usage.cachedTokens,
-        outputTokens: res.usage.outputTokens,
-        reasoningTokens: res.usage.reasoningTokens,
-        estCostCny: estimateCostCny(res.usage, deps.priceTable),
-      })
-      const m = res.content.match(/\{[\s\S]*\}/)
-      if (!m) return 0
-      const parsed = ShapeResponseSchema.safeParse(JSON.parse(m[0]))
+      const parsed = parsePromptObject(content, ShapeResponseSchema)
+      if (!parsed) return 0
       if (!parsed.success) {
         this.store.logTrace({ traceId: opts.traceId, event: 'desire_shape_schema_fail', level: 'warn', data: { issues: parsed.error.issues.slice(0, 2) } })
         return 0
@@ -383,9 +417,9 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
         d.exitKind = item.exitKind
         d.updatedAt = nowLocal(now)
 
-        if (item.exitKind === 'build_skill' && item.skillAction === 'reuse') {
+        if (item.exitKind === 'build_skill' && item.skillAction === 'reuse' && item.basedOn && capNames.has(item.basedOn)) {
           d.stage = 'fulfilled'
-          d.progressNote = item.basedOn ? `已经有「${item.basedOn}」可以做了` : '这项本领已经会了'
+          d.progressNote = `已经有「${item.basedOn}」可以做了`
         } else if (item.blocker) {
           d.stage = 'waiting_approval'
           d.blocker = { kind: item.blocker.kind, what: item.blocker.what }
@@ -410,6 +444,7 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
       }
       return shaped
     } catch (e) {
+      if (e instanceof BudgetDeferredError) throw e
       this.store.logTrace({
         traceId: opts.traceId,
         event: 'desire_shape_error',
@@ -423,12 +458,14 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
   // 空闲自发联想（Mind Wandering）：无外部触发时，从旧记忆里自然浮现一段联想，可能生出心事或轻微心境波动。
   async mindWander(
     deps: { model: ChatModel; persona: PersonaPack; body: BodyEngine; priceTable?: PriceTable; random?: () => number },
-    opts: { traceId: string; now?: Date; signal?: AbortSignal },
-  ): Promise<{ kind: 'none' | 'feeling' | 'thought'; detail?: string }> {
+    opts: { traceId: string; now?: Date; signal?: AbortSignal; budgetGuard?: BudgetGuard },
+  ): Promise<{ kind: 'none' | 'feeling' | 'thought'; detail?: string } | null> {
     const now = opts.now ?? new Date()
     const nowMs = now.getTime()
     const rand = deps.random ?? Math.random
-    const pool = this.store.recentMemories(80)
+    const recentClosed = this.recentlyClosed(now).filter((d) => !detectIdentityBreak(d.want, deps.persona))
+    const repeatsClosedTopic = (text: string): boolean => recentClosed.some((d) => sameTopic(d.want, text))
+    const pool = this.store.recentMemories(80).filter((m) => !detectIdentityBreak(m.text, deps.persona) && !repeatsClosedTopic(m.text))
     if (pool.length === 0) return { kind: 'none' }
 
     // 清理 24 小时前的联想冷却记录，防止同一批记忆在几小时内反复抽中形成“情绪回声室”
@@ -443,14 +480,12 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
     const nonInternal = freshPool.filter((m) => m.provenance !== 'L2_internal')
     const candidates = nonInternal.length > 0 ? nonInternal : freshPool
     const pick: MemoryItem = candidates[Math.floor(rand() * candidates.length)]!
-    this.recentWandered.set(pick.id, nowMs)
-
     const recentTopics = [
-      ...this.store.listWorks(undefined, 3).map((w) => w.title),
-      ...this.store.listDesires(['active', 'fulfilled']).slice(0, 4).map((d) => d.want),
-    ].slice(0, 4)
+      ...this.store.listWorks(undefined, 2).map((w) => w.title).filter((title) => !detectIdentityBreak(title, deps.persona)),
+      ...recentClosed.slice(0, 4).map((d) => d.want),
+    ]
 
-    const system = `你就是${deps.persona.name}。${deps.persona.summary || deps.persona.identity.slice(0, 140)}
+    const system = `${personaIdentity(deps.persona)}
 现在是 ${timeHHMM(now)}，身边安静，没人找你说话。刚才脑海里忽然浮起一条记忆。
 它有没有让你联想到什么？什么都没想出来是最正常的（选 none），绝不硬凑，不要重复套用「A和B不是一回事」「隔着一层纸」这类哲理套话，也不要反复围绕刚做过的同一个话题打转。
 只输出严格 JSON：
@@ -462,28 +497,22 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
     const user = `此刻状态：\n${deps.body.renderBodyFacts(now, undefined, { includeInternalCauses: false })}\n\n浮上来的记忆（${pick.createdAt.slice(0, 10)}）：\n${pick.text}${pick.about.length ? `\n（相关人：${pick.about.join('、')}）` : ''}${topicNote}`
 
     try {
-      const res = await deps.model.complete({
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-        reasoningEffort: 'low',
+      const content = await completePrompt(deps.model, this.store, {
+        scene: 'wander',
+        system,
+        user,
         temperature: 0.8,
         signal: opts.signal,
+        priceTable: deps.priceTable,
+        budgetGuard: opts.budgetGuard,
       })
-      this.store.recordTokens({
-        scene: 'wander',
-        model: res.model,
-        inputTokens: res.usage.inputTokens,
-        cachedTokens: res.usage.cachedTokens,
-        outputTokens: res.usage.outputTokens,
-        reasoningTokens: res.usage.reasoningTokens,
-        estCostCny: estimateCostCny(res.usage, deps.priceTable),
-      })
-      const m = res.content.match(/\{[\s\S]*\}/)
-      if (!m) return { kind: 'none' }
-      const parsed = MindWanderSchema.safeParse(JSON.parse(m[0]))
-      if (!parsed.success || parsed.data.kind === 'none') return { kind: 'none' }
+      this.recentWandered.set(pick.id, nowMs)
+      const parsed = parsePromptObject(content, MindWanderSchema)
+      if (!parsed?.success || parsed.data.kind === 'none') return { kind: 'none' }
+      const { feelingNote, want, why } = parsed.data
+      if ([feelingNote, want, why].some((text) => text && (detectIdentityBreak(text, deps.persona) || repeatsClosedTopic(text)))) {
+        return null
+      }
 
       if (parsed.data.kind === 'feeling' && parsed.data.affect && parsed.data.affect !== 'neutral') {
         const note = parsed.data.feelingNote || `忽然想起：${pick.text.slice(0, 40)}`
@@ -509,6 +538,7 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
           stage: 'active',
           strength: 0.5,
           aboutUser: parsed.data.aboutUser || (pick.about[0] ?? null),
+          persona: deps.persona,
           now,
         })
         if (created) {
@@ -518,6 +548,7 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
       }
       return { kind: 'none' }
     } catch (e) {
+      if (e instanceof BudgetDeferredError) throw e
       this.store.logTrace({
         traceId: opts.traceId,
         event: 'mind_wander_error',

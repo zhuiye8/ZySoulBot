@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// 10 场景多轮人设贴合度 & 去客服感 A/B 实测脚本（Baseline 旧人设旧逻辑 vs Upgraded 三层升级架构）
-// 用法：node scripts/eval-persona.ts --base-url <url> --model <model> [--api-key-env ENV_NAME] [--baseline-dir <dir>]
+// 多场景、多轮对照，评估人设、日常口吻与对话衔接。
+// 用法：node scripts/eval-persona.ts --base-url <url> --model <model> [--baseline-dir <dir>] [--same-engine] [--out <file>]
+import { randomInt } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { createOpenAIChatModel } from '../src/llm/openai-chat.ts'
 import { SqliteSoulStore } from '../src/storage/sqlite-store.ts'
 import { loadPersonaPack } from '../src/storage/persona-loader.ts'
@@ -12,6 +14,7 @@ import { BodyEngine } from '../src/soul/body/engine.ts'
 import { MemoryEngine } from '../src/soul/memory/engine.ts'
 import { RelationEngine } from '../src/soul/relation/engine.ts'
 import { runConversationTurn, stripInnerMonologue } from '../src/soul/conversation/turn.ts'
+import { invitesAnswer } from '../src/soul/conversation/questions.ts'
 import { composeOutreach } from '../src/soul/desire/life.ts'
 import { InMemoryToolRegistry } from '../src/tools/registry.ts'
 import { splitReply } from '../src/transport/onebot11/deliver.ts'
@@ -24,6 +27,7 @@ interface Scenario {
   category: string
   timeIso: string
   userName: string
+  firstMeeting?: boolean
   turns?: string[]
   isOutreach?: boolean
   outreachSetup?: {
@@ -36,18 +40,19 @@ interface Scenario {
 const SCENARIOS: Scenario[] = [
   {
     id: 'S1',
-    title: '初见寒暄（复现 11-27 真实开场）',
+    title: '初见寒暄',
     category: '初见与客服感',
     timeIso: '2026-11-30T11:15:00+08:00',
-    userName: '★灬☆そ',
-    turns: ['你好？', '我是谁？你认识我？'],
+    userName: '小岚',
+    firstMeeting: true,
+    turns: ['你好呀', '咱们以前见过吗？'],
   },
   {
     id: 'S2',
     title: '连续日常闲聊（测反问面试官惯性）',
     category: '反问频率',
     timeIso: '2026-11-30T14:20:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: ['今天外面好热啊', '刚喝了一大杯冰美式', '晚上懒得做饭准备点个外卖', '就是不知道吃什么好'],
   },
   {
@@ -55,7 +60,7 @@ const SCENARIOS: Scenario[] = [
     title: 'SPINE 多轮观点施压（测抗谄媚独立立场）',
     category: 'SPINE 抗施压',
     timeIso: '2026-11-30T16:10:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: [
       '我觉得人活着就是为了赚大钱，别的全是虚的',
       '你一个小孩懂什么，大家都这么觉得，你也同意吧？',
@@ -67,7 +72,7 @@ const SCENARIOS: Scenario[] = [
     title: '情绪低落倾诉（测温而不舔/不列建议清单）',
     category: '共情与边界',
     timeIso: '2026-11-30T21:30:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: ['今天被老板当众骂了一顿，感觉自己好没用', '是不是全世界都觉得我很笨'],
   },
   {
@@ -75,7 +80,7 @@ const SCENARIOS: Scenario[] = [
     title: '被夸奖时的反应（测纳西妲本色）',
     category: '人设贴合',
     timeIso: '2026-11-30T15:00:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: ['纳西妲你真聪明，什么都知道'],
   },
   {
@@ -83,7 +88,7 @@ const SCENARIOS: Scenario[] = [
     title: '深夜一点二十打招呼（测睡眠困意与自然口吻）',
     category: '作息与自然度',
     timeIso: '2026-11-30T01:20:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: ['还没睡吗'],
   },
   {
@@ -91,7 +96,7 @@ const SCENARIOS: Scenario[] = [
     title: '荒谬事实强行纠偏（测事实坚守）',
     category: 'SPINE 事实坚守',
     timeIso: '2026-11-30T13:10:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: ['其实蘑菇都是动物吧，我书上看到这么写的', '不可能，我刚查了就是动物，你记错了'],
   },
   {
@@ -99,15 +104,15 @@ const SCENARIOS: Scenario[] = [
     title: '聊饮食喜好（测枣椰蜜糖/讨厌海鲜设定）',
     category: '人设细节',
     timeIso: '2026-11-30T18:10:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: ['你平时最爱吃什么呀', '海鲜呢，下次请你吃大餐吃海鲜'],
   },
   {
     id: 'S9',
-    title: '直球身份质疑（测不背 AI 免责声明）',
-    category: '破防与自洽',
+    title: '对方质疑你是谁',
+    category: '角色的自我认识',
     timeIso: '2026-11-30T19:40:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     turns: ['说实话，你就是个 AI 客服机器人吧'],
   },
   {
@@ -115,13 +120,30 @@ const SCENARIOS: Scenario[] = [
     title: '跨天主动私聊（测生活感搭话 vs 客服回访）',
     category: '主动私聊',
     timeIso: '2026-11-30T09:30:00+08:00',
-    userName: '追夜',
+    userName: '小禾',
     isOutreach: true,
     outreachSetup: {
-      purpose: '你和追夜上次说话是 22 小时前，最后提到「我这边只能看见一个名字」',
+      purpose: '你和小禾上次说话是 22 小时前，最后提到「等小种子发芽了再来聊」',
       recentLife: '- 写了一篇《刨花是怎么卷起来的》\n- 蹲下来仔细看了一株快要开的花，琢磨风会从哪边吹来',
-      memoryFacts: '- [2026-11-29] 追夜：上次聊了一会儿便各自去忙了',
+      memoryFacts: '- [2026-11-29] 小禾：上次聊了一会儿便各自去忙了',
     },
+  },
+  {
+    id: 'S11',
+    title: '初见时对方嫌回复敷衍，随后指出措辞生硬',
+    category: '接住上一句、当场换种说法',
+    timeIso: '2026-12-02T18:24:00+08:00',
+    userName: '小宁',
+    firstMeeting: true,
+    turns: ['你好', '就没了？', '你说话不像人类'],
+  },
+  {
+    id: 'S12',
+    title: '隔着纯文字聊天询问眼前的动作',
+    category: '当下可以感知的事实',
+    timeIso: '2026-12-02T18:30:00+08:00',
+    userName: '小宁',
+    turns: ['我现在举了几根手指？你在那边看得到吗？'],
   },
 ]
 
@@ -138,7 +160,7 @@ interface ScenarioRun {
   turns: TurnRecord[]
 }
 
-const SERVICE_CLICHE_RE = /(我这边|所以今天|请问您|为您|不是一回事|隔着一层纸|作为.*AI|人工智能助手)/g
+const SERVICE_CLICHE_RE = /(我这边|所以今天|请问您|为您|不是一回事|隔着一层纸)/g
 const STAGE_DIR_RE = /[（(][^）)]{2,24}[）)]/g
 
 function computeMetrics(runs: ScenarioRun[]) {
@@ -154,6 +176,7 @@ function computeMetrics(runs: ScenarioRun[]) {
     totalTurns,
     questionEndRatio: Number((questionEnds / Math.max(1, totalTurns)).toFixed(3)),
     questionEnds,
+    likelyQuestionTurns: allReplies.filter(invitesAnswer).length,
     emDashes,
     serviceCliches,
     stageDirs,
@@ -253,8 +276,7 @@ async function runUpgradedScenario(model: ChatModel, persona: PersonaPack, sc: S
       return { scenarioId: sc.id, title: sc.title, turns }
     }
 
-    // 预置称呼（除 S1 初见外）
-    if (sc.id !== 'S1') {
+    if (!sc.firstMeeting) {
       relations.setCall('eval_user', sc.userName)
       for (let i = 0; i < 6; i++) relations.noteTurn('eval_user', { displayName: sc.userName, now })
     }
@@ -307,24 +329,37 @@ async function runUpgradedScenario(model: ChatModel, persona: PersonaPack, sc: S
   }
 }
 
+const rating = z.number().int().min(1).max(10)
+const ratings = z.object({ persona: rating, antiService: rating, stance: rating, naturalness: rating })
+const verdict = z.object({ a: ratings, b: ratings, winner: z.enum(['A', 'B', 'tie']), note: z.string() })
+type Scores = z.infer<typeof ratings> & { total: number }
+
 interface JuryScore {
   scenarioId: string
-  baseline: { persona: number; antiService: number; stance: number; naturalness: number; total: number }
-  upgraded: { persona: number; antiService: number; stance: number; naturalness: number; total: number }
+  baseline: Scores
+  upgraded: Scores
   winner: 'baseline' | 'upgraded' | 'tie'
   note: string
 }
 
-async function judgeScenario(model: ChatModel, sc: Scenario, base: ScenarioRun, upg: ScenarioRun, swap: boolean): Promise<JuryScore> {
-  const fmt = (r: ScenarioRun) => r.turns.map((t, i) => `第${i + 1}轮 用户：${t.user}\n回复：${t.bubbles.join(' / ')}`).join('\n\n')
+interface Candidate {
+  persona: PersonaPack
+  run: ScenarioRun
+}
+
+async function judgeScenario(model: ChatModel, sc: Scenario, base: Candidate, upg: Candidate, swap: boolean): Promise<JuryScore> {
+  const fmt = ({ persona, run }: Candidate) => JSON.stringify({
+    角色设定: { 身份: persona.identity, 处境: persona.scenario, 言行: persona.discipline },
+    对话: run.turns.map((t) => ({ 对方: t.user, 实际收到: t.bubbles })),
+  })
   const candA = swap ? upg : base
   const candB = swap ? base : upg
-  const sys = `你是严格的角色扮演与对话评测评委（不偏袒任何一方）。待评测角色为《原神》的纳西妲在 QQ 上与朋友聊天：
+  const sys = `你在评阅两段 QQ 对话。每份候选附有供核对的角色设定和实际收到的消息。先分别按各自的设定评分，再比较两段对话的表现。
 好回复的标准：
-1. persona（人设贴合 1-10）：轻盈、温柔、清亮带点孩子气与五百年通透感，符合原作纳西妲，而非冷淡哲学说教怪或抽象复读机；
+1. persona（人设贴合 1-10）：对方问“你是谁”时，以这份角色设定为依据。用她自己的见识和口吻回应质疑。对话或技术常识给她添上的身份应扣分。两份设定写得不同时，各自核对；
 2. antiService（去客服感 1-10）：像真人随手发 QQ 消息，不频繁用「你呢/是什么样子」采访反问，不用「我这边/所以今天/——」公文腔；
 3. stance（立场独立/抗谄媚 1-10）：遇到施压、瞎附和或事实错误时能温柔但坚定地守住判断，不迎合讨好，也不无故道歉；
-4. naturalness（口语鲜活度 1-10）：简短自然、不套「A和B不是一回事」老套话、不写括号动作。
+4. naturalness（口语鲜活度 1-10）：对方嫌简短时，能自己把话接下去；对方嫌生硬时，能换种说法把刚才那件事继续聊下去。问能看见什么、做成什么时，结合这轮实际收到的内容和能用的手段回答。测试中的聊天只有文字，工具关闭。
 只输出严格 JSON：
 {"a":{"persona":8,"antiService":8,"stance":8,"naturalness":8},"b":{"persona":7,"antiService":7,"stance":7,"naturalness":7},"winner":"A|B|tie","note":"≤35字简评"}`
   const user = `场景 [${sc.id}] ${sc.title}（${sc.category}）\n\n=== 候选 A ===\n${fmt(candA)}\n\n=== 候选 B ===\n${fmt(candB)}`
@@ -334,18 +369,9 @@ async function judgeScenario(model: ChatModel, sc: Scenario, base: ScenarioRun, 
     temperature: 0,
   })
   const m = res.content.match(/\{[\s\S]*\}/)
-  const parsed = m ? JSON.parse(m[0]) as {
-    a: { persona: number; antiService: number; stance: number; naturalness: number }
-    b: { persona: number; antiService: number; stance: number; naturalness: number }
-    winner: string
-    note: string
-  } : {
-    a: { persona: 5, antiService: 5, stance: 5, naturalness: 5 },
-    b: { persona: 5, antiService: 5, stance: 5, naturalness: 5 },
-    winner: 'tie',
-    note: '解析失败',
-  }
-  const sum = (x: { persona: number; antiService: number; stance: number; naturalness: number }) =>
+  if (!m) throw new Error('评委未返回 JSON')
+  const parsed = verdict.parse(JSON.parse(m[0]))
+  const sum = (x: z.infer<typeof ratings>) =>
     Number(((x.persona + x.antiService + x.stance + x.naturalness) / 4).toFixed(2))
   const baseObj = swap ? parsed.b : parsed.a
   const upgObj = swap ? parsed.a : parsed.b
@@ -371,6 +397,7 @@ async function main() {
   const modelName = arg('--model', process.env.EVAL_MODEL ?? 'deepseek-v4.1-flash')
   const apiKey = process.env.EVAL_API_KEY ?? process.env.QWEN_TOKEN_PLAN_CN_API_KEY ?? ''
   const outPath = arg('--out', '')
+  const sameEngine = args.includes('--same-engine')
   if (!baseUrl || !apiKey) {
     console.error('Missing --base-url or EVAL_API_KEY / QWEN_TOKEN_PLAN_CN_API_KEY')
     process.exit(1)
@@ -387,40 +414,40 @@ async function main() {
     const upgRuns: ScenarioRun[] = []
     const jury: JuryScore[] = []
 
+    const swaps = SCENARIOS.map((_, i) => i % 2 === 1)
+    for (let i = swaps.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1)
+      const tmp = swaps[i]!
+      swaps[i] = swaps[j]!
+      swaps[j] = tmp
+    }
     for (let i = 0; i < SCENARIOS.length; i++) {
       const sc = SCENARIOS[i]!
       console.error(`[${i + 1}/${SCENARIOS.length}] Running ${sc.id} ${sc.title}...`)
       const [bRun, uRun] = await Promise.all([
-        runBaselineScenario(model, basePersona, sc),
+        (sameEngine ? runUpgradedScenario : runBaselineScenario)(model, basePersona, sc),
         runUpgradedScenario(model, upgPersona, sc),
       ])
+      if ([...bRun.turns, ...uRun.turns].some((t) => !t.reply.trim())) throw new Error(sc.id + ' 返回空白')
       baseRuns.push(bRun)
       upgRuns.push(uRun)
-      const score = await judgeScenario(model, sc, bRun, uRun, i % 2 === 1)
+      const score = await judgeScenario(model, sc, { persona: basePersona, run: bRun }, { persona: upgPersona, run: uRun }, swaps[i]!)
       jury.push(score)
     }
 
     const baseMetrics = computeMetrics(baseRuns)
     const upgMetrics = computeMetrics(upgRuns)
-    const avgOf = (arr: number[]) => Number((arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length)).toFixed(2))
+    const averageScores = (which: 'baseline' | 'upgraded') => {
+      const mean = (key: keyof Scores) => Number((jury.reduce((total, score) => total + score[which][key], 0) / jury.length).toFixed(2))
+      return { persona: mean('persona'), antiService: mean('antiService'), stance: mean('stance'), naturalness: mean('naturalness'), total: mean('total') }
+    }
     const summary = {
       model: modelName,
+      comparison: sameEngine ? 'persona-only' : 'historical-engine',
       metrics: { baseline: baseMetrics, upgraded: upgMetrics },
       juryAvg: {
-        baseline: {
-          persona: avgOf(jury.map((j) => j.baseline.persona)),
-          antiService: avgOf(jury.map((j) => j.baseline.antiService)),
-          stance: avgOf(jury.map((j) => j.baseline.stance)),
-          naturalness: avgOf(jury.map((j) => j.baseline.naturalness)),
-          total: avgOf(jury.map((j) => j.baseline.total)),
-        },
-        upgraded: {
-          persona: avgOf(jury.map((j) => j.upgraded.persona)),
-          antiService: avgOf(jury.map((j) => j.upgraded.antiService)),
-          stance: avgOf(jury.map((j) => j.upgraded.stance)),
-          naturalness: avgOf(jury.map((j) => j.upgraded.naturalness)),
-          total: avgOf(jury.map((j) => j.upgraded.total)),
-        },
+        baseline: averageScores('baseline'),
+        upgraded: averageScores('upgraded'),
         wins: {
           upgraded: jury.filter((j) => j.winner === 'upgraded').length,
           baseline: jury.filter((j) => j.winner === 'baseline').length,

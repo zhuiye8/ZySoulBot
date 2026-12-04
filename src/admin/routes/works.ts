@@ -1,13 +1,14 @@
 // 声音、歌单作品与表情包图库路由
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
+import { serveFile } from '../files.ts'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { EMOTION_KINDS } from '../../shared/ports.ts'
 import type { AffectKind } from '../../shared/ports.ts'
 import { tagStickerImage } from '../../llm/sticker-tagger.ts'
-import type { AdminContext } from '../context.ts'
+import { botRoutes, type AdminContext } from '../context.ts'
 
 const TtsPreviewSchema = z.object({
   text: z.string().min(1).max(200),
@@ -26,9 +27,8 @@ function mimeOfImage(file: string): string {
 }
 
 export function registerWorksRoutes(app: Hono, ctx: AdminContext): void {
-  app.get('/api/bots/:id/works', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  const route = botRoutes(app, ctx)
+  route('GET', '/api/bots/:id/works', (c, bot) => {
     const works = bot.soul.store.listWorks(undefined, 60).map((w) => ({
       ...w,
       hasAudio: Boolean(w.mediaPath && existsSync(w.mediaPath)),
@@ -36,26 +36,16 @@ export function registerWorksRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ works, hasSinging: Boolean(bot.singing), hasTts: Boolean(bot.tts) })
   })
 
-  app.get('/api/bots/:id/works/:wid/audio', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/works/:wid/audio', (c, bot) => {
     const work = bot.soul.store.getWork(c.req.param('wid'))
     if (!work?.mediaPath || !existsSync(work.mediaPath)) {
       return c.json({ error: 'Audio not found' }, 404)
     }
-    const bytes = readFileSync(work.mediaPath)
-    return new Response(new Uint8Array(bytes), {
-      status: 200,
-      headers: {
-        'Content-Type': work.mediaPath.endsWith('.wav') ? 'audio/wav' : 'audio/mpeg',
-        'Cache-Control': 'private, max-age=3600',
-      },
-    })
+    const mime = work.mediaPath.endsWith('.wav') ? 'audio/wav' : 'audio/mpeg'
+    return serveFile(work.mediaPath, mime, 'private, max-age=3600')
   })
 
-  app.get('/api/bots/:id/stickers', (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('GET', '/api/bots/:id/stickers', (c, bot) => {
     if (!bot.stickers) return c.json({ enabled: false, items: [] })
     return c.json({ enabled: true, items: bot.stickers.list() })
   })
@@ -68,14 +58,7 @@ export function registerWorksRoutes(app: Hono, ctx: AdminContext): void {
     const root = resolve(bot.stickers.dir)
     const target = resolve(root, meta.file)
     if (!target.startsWith(root) || !existsSync(target)) return c.json({ error: 'Sticker file missing' }, 404)
-    const bytes = readFileSync(target)
-    return new Response(new Uint8Array(bytes), {
-      status: 200,
-      headers: {
-        'Content-Type': mimeOfImage(target),
-        'Cache-Control': 'private, max-age=86400',
-      },
-    })
+    return serveFile(target, mimeOfImage(target), 'private, max-age=86400')
   })
 
   app.post('/api/bots/:id/stickers', async (c) => {
@@ -143,17 +126,11 @@ export function registerWorksRoutes(app: Hono, ctx: AdminContext): void {
     return c.json({ ok: true })
   })
 
-  app.post('/api/bots/:id/tts/preview', async (c) => {
-    const bot = ctx.getBot(c.req.param('id'))
-    if (!bot) return c.json({ error: 'Bot not found' }, 404)
+  route('POST', '/api/bots/:id/tts/preview', async (c, bot) => {
     if (!bot.tts) return c.json({ error: '当前未配置语音合成（TTS）' }, 400)
     const body = TtsPreviewSchema.safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json({ error: '请输入 1~200 字试听文本' }, 400)
-    const audio = await bot.tts.synth({
-      text: body.data.text,
-      emotion: body.data.emotion,
-      tone: body.data.tone,
-    })
+    const audio = await bot.tts.synth(body.data)
     return new Response(new Uint8Array(audio.bytes), {
       status: 200,
       headers: { 'Content-Type': audio.mimeType },
