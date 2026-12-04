@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { SqliteSoulStore } from '../../src/storage/sqlite-store.ts'
 import { DiaryBook } from '../../src/storage/diary.ts'
 import { loadPersonaPack } from '../../src/storage/persona-loader.ts'
-import { pickVoiceAnchors } from '../../src/soul/persona/pack.ts'
+import { parsePersonaPack } from '../../src/soul/persona/pack.ts'
 import { BodyEngine } from '../../src/soul/body/engine.ts'
 import { DesireEngine } from '../../src/soul/desire/engine.ts'
 import { collectSocialMotives, composeOutreach, stripStageDirections } from '../../src/soul/desire/life.ts'
@@ -32,6 +32,93 @@ function stubResponse(content: string): ChatResponse {
     model: 'fake',
   }
 }
+
+it('uses the current persona for replies and outreach even when old messages claim a different identity', async () => {
+  const oldClaim = '我是北港的灯塔看守。'
+  const personas = [
+    loadPersonaPack(PERSONA_DIR),
+    parsePersonaPack({
+      manifestJson: JSON.stringify({ id: 'archive', name: '索引', content: { identity: 'identity.md' } }),
+      identity: '我是档案馆的 AI 索引员，可以直接介绍自己的身份。',
+      discipline: '遇到缺页会先说明哪一页缺失。',
+    }),
+  ]
+  for (const persona of personas) {
+    const store = new SqliteSoulStore(':memory:')
+    const requests: ChatRequest[] = []
+    const model: ChatModel = { id: 'test', model: 'test', async complete(request) {
+      requests.push(request)
+      return stubResponse('听到了。')
+    } }
+    try {
+      store.appendMessage({ role: 'assistant', content: oldClaim, threadKey: 'qq:private:p',
+        userId: persona.id, userName: persona.name, toolSummary: null, mediaJson: null, createdAt: '2026-12-01 12:00:00' })
+      await runConversationTurn({ persona, store, chatModel: model, tools: new InMemoryToolRegistry(),
+        memory: new MemoryEngine(store), relations: new RelationEngine(store), body: new BodyEngine(store) },
+      { mode: 'chat', botId: persona.id, threadKey: 'qq:private:p', userId: 'p', text: '你好' })
+      await composeOutreach({ persona, store, model },
+        { traceId: 'out', purpose: '接着聊', memoryFacts: oldClaim, relationFacts: '', bodyFacts: '' })
+
+      assert.equal(requests.length, 2)
+      assert.ok(requests[0]!.messages.some((m) => m.role === 'assistant' && m.content === oldClaim))
+      assert.ok(requests[1]!.messages[1]!.content.includes(oldClaim))
+      for (const { messages } of requests) {
+        assert.equal(messages[0]?.role, 'system')
+        assert.ok(messages[0].content.startsWith(persona.staticSystemPrompt))
+        assert.ok(messages[0].content.includes(persona.identity))
+        assert.ok(messages[0].content.includes(persona.discipline))
+        assert.ok(!messages[0].content.includes(oldClaim))
+      }
+    } finally {
+      store.close()
+    }
+  }
+})
+
+it('keeps casual feedback in chat history and recalls only grounded experiences and explicit preferences', async () => {
+  const store = new SqliteSoulStore(':memory:')
+  try {
+    const memory = new MemoryEngine(store)
+    const relations = new RelationEngine(store)
+    const now = new Date('2026-12-02T18:25:00+08:00')
+    let extraction: Record<string, unknown> = {}
+    const deps = {
+      persona: loadPersonaPack(PERSONA_DIR), store, memory, relations, body: new BodyEngine(store),
+      tools: new InMemoryToolRegistry(), clock: { now: () => now },
+      chatModel: { id: 'chat', model: 'fake', async complete() { return stubResponse('嗯，我听见了。') } },
+      auxModel: { id: 'aux', model: 'fake', async complete() { return stubResponse(JSON.stringify(extraction)) } },
+    }
+    const turn = (text: string, output: Record<string, unknown>) => {
+      extraction = output
+      return runConversationTurn(deps, { mode: 'chat', botId: 'nahida', userId: 'guest', threadKey: 'qq:private:guest', text })
+    }
+    const recall = () => memory.recallForTurn({
+      query: '还记得我们聊过什么吗？', listener: 'guest', tier: 'low', isGroup: false, now, nameOf: (id) => id,
+    }).text
+    const greeting = await turn('你好', { happened: '我报了名字', eventEvidence: { kind: 'shared_event', quote: '你好' } })
+    assert.equal(greeting.extracted, null)
+    await turn('就没了？', { happened: '对方催我多说两句' })
+    await turn('你说话不像人类', { happened: '我解释了自己的身份', eventEvidence: { kind: 'feedback', quote: '说话不像人类' } })
+    await turn('你刚才是什么意思？', { happened: '对方跟我约了明天见', eventEvidence: { kind: 'agreement', quote: '明天见' } })
+    assert.equal(store.countMessages('qq:private:guest'), 8)
+    assert.deepEqual(memory.sharedStories('guest'), [])
+    assert.equal(recall(), '')
+
+    await turn('你好，我叫小岚。以后请直接跟我说。', { facts: [
+      { kind: 'address', text: '对方希望称呼为小岚', call: '小岚' },
+      { kind: 'preference', text: '对方喜欢直截了当的表达' },
+    ] })
+    await turn('我拿到录取通知书啦！', {
+      happened: '小岚拿到了录取通知书', eventEvidence: { kind: 'milestone', quote: '拿到录取通知书' },
+    })
+    assert.equal(relations.nameOf('guest'), '小岚')
+    assert.match(recall(), /直截了当/)
+    assert.match(recall(), /录取通知书/)
+    assert.ok(memory.sharedStories('guest').some((m) => m.kind === 'experience' && m.text.includes('录取通知书')))
+  } finally {
+    store.close()
+  }
+})
 
 describe('Live telemetry bugfix regressions (2026-11-27)', () => {
   it('1. recovers energy and pays down sleepDebt across 5-minute nocturnal ticks', () => {
@@ -300,9 +387,12 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
         { persona, store, body, memory, relations, chatModel, auxModel, tools, clock: { now: () => t0 } },
         { mode: 'chat', botId: 'nahida', threadKey: 'qq:private:u1', userId: 'u1', userName: '★灬☆そ', text: '叫我追夜吧' },
       )
-      // <inner> 已剥离，且动态尾注启用了 ContextEcho 原声锚点 + Dialogue Act 独立判断
+      // 范例留在系统提示。当前用户消息只和本轮真实上下文一起交给模型。
       assert.equal(out1.reply, '追夜 好，我记住了')
-      assert.match(seenDynamicBlocks[0]!, /语感参考/)
+      assert.ok(persona.staticSystemPrompt.includes(persona.examples))
+      for (const line of persona.examples.split(/\r?\n/)) {
+        if (line.startsWith('纳西妲：')) assert.ok(!seenDynamicBlocks[0]!.includes(line.slice(4)))
+      }
       assert.match(seenDynamicBlocks[0]!, /行为:.*独立判断:.*口吻:/)
 
       // 旧名字事实必须被双时态失效，不再出现在 memoriesAbout 里
@@ -322,13 +412,13 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
     }
   })
 
-  it('5. softens mid-bubble periods naturally in casual QQ replies and supports save_work tool', async () => {
+  it('5. preserves punctuation in casual QQ replies and supports save_work tool', async () => {
     const bubbles = splitReply('在净善宫。我自己的房间。\n\n你呢，追夜现在在哪儿？')
-    assert.deepEqual(bubbles, ['在净善宫 我自己的房间', '你呢，追夜现在在哪儿？'])
+    assert.deepEqual(bubbles, ['在净善宫。我自己的房间。', '你呢，追夜现在在哪儿？'])
 
     // 引号内与列表保持原样
     const quoted = splitReply('书上写「见过」。\n\n- 第一步\n- 第二步')
-    assert.deepEqual(quoted, ['书上写「见过」', '- 第一步\n- 第二步'])
+    assert.deepEqual(quoted, ['书上写「见过」。', '- 第一步\n- 第二步'])
 
     // save_work 正常落入 works 表
     const tmpDir = mkdtempSync(join(tmpdir(), 'zysoul-work-'))
@@ -449,11 +539,8 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
     }
   })
 
-  it('7. enforces ContextEcho anchors, strips stage directions, dedupes works, and guards default nickname custom_call', async () => {
+  it('7. strips stage directions, dedupes works, and guards default nickname custom_call', async () => {
     const persona = loadPersonaPack(PERSONA_DIR)
-    const anchors = pickVoiceAnchors(persona, 1, 2)
-    assert.equal(anchors.length, 2)
-    assert.ok(anchors.every((a) => !a.includes('❌') && !a.startsWith('对方')))
 
     assert.equal(stripStageDirections('（指尖没碰花瓣，只悬在半空）花开的时候风从哪边来'), '花开的时候风从哪边来')
 

@@ -1,6 +1,8 @@
 // 统一对话与自主回合管线（严格强类型，彻底消灭 as never）。
 // 包含：极短寒暄跳过抽取门控 + 静前动后 Agent Loop + 工具结果折叠持久化 + 多合一 Zod 校验后处理。
+import { invitesAnswer } from './questions.ts'
 import { randomUUID } from 'node:crypto'
+import { PartialTextDeliveryError } from '../../shared/errors.ts'
 import { z } from 'zod'
 import { EMOTION_KINDS } from '../../shared/ports.ts'
 import type {
@@ -15,14 +17,14 @@ import type {
 } from '../../shared/ports.ts'
 import { nowLocal, systemClock, timeHHMM } from '../../shared/time.ts'
 import type { Clock } from '../../shared/time.ts'
-import { pickRelevantWorldFacts, pickVoiceAnchors } from '../persona/pack.ts'
+import { pickRelevantWorldFacts } from '../persona/pack.ts'
 import type { PersonaPack } from '../persona/pack.ts'
 import type { BodyEngine } from '../body/engine.ts'
 import { intimacyTierOf } from '../memory/engine.ts'
 import type { MemoryEngine } from '../memory/engine.ts'
 import type { RelationEngine } from '../relation/engine.ts'
 import { DesireEngine } from '../desire/engine.ts'
-import { estimateCostCny, runAgentLoop } from '../agent/loop.ts'
+import { completePrompt, runAgentLoop } from '../agent/loop.ts'
 import type { LoopStopReason, PriceTable } from '../agent/loop.ts'
 
 // 极短无信息寒暄判据：命中白名单寒暄才跳过后处理 LLM 抽取，直接省掉 ~40% 辅助调用。
@@ -30,7 +32,7 @@ import type { LoopStopReason, PriceTable } from '../agent/loop.ts'
 const COLD_OR_HOSTILE_RE = /(滚|闭嘴|别吵|别烦|烦死|好烦|懒得|随便|呵呵|无语|走开|讨厌|烦不烦|真烦|傻逼|智障|废物|去死|垃圾|别发了|^哦+[。.~…\s]*$)/i
 const PUSHBACK_RE = /(不对|错了|明明|大家都|难道不|你必须|听我的|肯定|就是这样|承认吧|别杠|你也同意|记错了|瞎说|装清高|凭什么)/
 const EXPLICIT_CALL_RE = /(叫我|喊我|称呼我|我叫|名字是|改叫|可以叫)/
-const TRIVIAL_RE = /^(嗯+|啊+|好+|行+|ok|好的|好呀|好哒|收到|谢谢|晚安|早安|在吗|在不在|哈哈+|嘿嘿+|笑死|确实|是的|没错|懂了|知道了|拜拜|再见|1|6+)[。！？!?~～…\s]*$/i
+const TRIVIAL_RE = /^(嗯+|啊+|好+|行+|ok|好的|好呀|好哒|[你您]好[啊呀哇]?|嗨|哈[喽啰]|hello|hi|收到|谢谢|晚安|早安|在吗|在不在|哈哈+|嘿嘿+|笑死|确实|是的|没错|懂了|知道了|拜拜|再见|1|6+)[。！？!?~～…\s]*$/i
 
 export function isTrivialMessage(text: string): boolean {
   const t = text.trim()
@@ -121,7 +123,8 @@ const UNIFIED_EXTRACT_SYSTEM = `你是角色自己的记忆与内心整理器，
     }
   ],
   "affect": { "kind": "praised|affection|curiosity|humor|annoyed|hurt|rejected|conflict|sadness|uneasy|guilty|boredom|neutral", "intensity": 0.4 },
-  "happened": "≤40字具体事件，纯闲聊留空串",
+  "happened": "",
+  "eventEvidence": null,
   "relationFeel": "better+ | better++ | worse+ | worse++ | repair | same | unclear",
   "tensionNote": "仅 worse+/worse++ 时记带原话摘录的起因，否则空串",
   "selfMistake": "仅她自己说错话/记错事/违约时记一句，否则空串",
@@ -130,7 +133,9 @@ const UNIFIED_EXTRACT_SYSTEM = `你是角色自己的记忆与内心整理器，
 }
 
 要点：
-- facts 最多 2 条，宁缺毋滥；不记她自己说过的话；对方告知名字/称呼时务必写一条 kind="address" 且填 call（如 "call": "追夜"）。
+- facts 最多 2 条，只写对方实际说过的事实，不把一次提问推断成兴趣，也不把临时近况记成长期习惯；不记她自己说过的话。对方明确告知自己的名字或希望被怎样称呼时，写一条 kind="address"，call 原样填写对方本轮给出的称呼。
+- 对方评价刚才的口气，或猜测你是谁，只说明这句话是他此刻的看法。对方明确提出今后的表达偏好时，按 preference 记录。同轮告知的姓名等其他事实照常保留。
+- happened 默认空串，eventEvidence 默认 null。只有双方做成一件具体的事（shared_event）、定下约定（agreement）、对方分享重要里程碑（milestone），或发生决裂、和好等关系转折（relationship）时，才在 happened 用 ≤40 字记下事件，同时填 eventEvidence 为 {"kind":"上述对应的英文类别","quote":"从对方本轮话中原样摘录能证明该事件的片段"}。问候、自我介绍、催继续、点评措辞、讨论她的身份，都只留在聊天上下文。
 - 如实反映负面感受，不替对方找借口；敷衍阴阳怪气严禁标 repair。`
 
 const FACT_KINDS = new Set(['fact', 'preference', 'promise', 'milestone', 'address'])
@@ -139,9 +144,10 @@ const SENSITIVITIES = new Set(['open', 'personal', 'private', 'critical'])
 const DISCLOSABLES = new Set(['volunteer', 'when-asked', 'secretive'])
 const AFFECT_SET = new Set<string>(EMOTION_KINDS)
 const FEEL_SET = new Set(['better+', 'better++', 'worse+', 'worse++', 'repair', 'same', 'unclear'])
+const EVENT_KINDS = new Set(['shared_event', 'agreement', 'milestone', 'relationship'])
 
 // 字段级容错归一：防止模型偶发把 text 写成 content、把 kind 写成 plan/other 或轻微超长导致整轮抽取被 Zod 全部丢弃
-export function normalizeRawExtraction(raw: unknown): Record<string, unknown> {
+export function normalizeRawExtraction(raw: unknown, userText = ''): Record<string, unknown> {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 
@@ -183,11 +189,14 @@ export function normalizeRawExtraction(raw: unknown): Record<string, unknown> {
   }
 
   const feelRaw = str(obj.relationFeel, 16)
+  const event = obj.eventEvidence && typeof obj.eventEvidence === 'object' ? obj.eventEvidence as Record<string, unknown> : {}
+  const quote = typeof event.quote === 'string' ? event.quote.trim() : ''
+  const groundedEvent = EVENT_KINDS.has(str(event.kind, 16)) && /[\p{L}\p{N}]/u.test(quote) && userText.includes(quote)
   return {
     pragmaticNote: str(obj.pragmaticNote, 60),
     facts,
     affect,
-    happened: str(obj.happened, 80),
+    happened: groundedEvent ? str(obj.happened, 80) : '',
     relationFeel: FEEL_SET.has(feelRaw) ? feelRaw : 'same',
     tensionNote: str(obj.tensionNote, 90),
     selfMistake: str(obj.selfMistake, 70),
@@ -211,6 +220,12 @@ export interface TurnInput {
   groupId?: string | null
   messageId?: string
   text: string
+  /** Ordered incoming utterances for the group model. text contains only the addressed person's words. */
+  groupMessages?: ReadonlyArray<{ userId: string; userName?: string; text: string }>
+  groupImageSources?: ReadonlyArray<{ userId?: string; userName?: string }>
+  /** Delayed replies refer to an incoming message already in history. */
+  inputRecorded?: boolean
+  pendingReplyId?: number
   images?: ImagePart[]
   isGroup?: boolean
   toolLayers?: ToolLayer[]
@@ -273,6 +288,9 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
 
   const dynamicParts: string[] = []
   dynamicParts.push(`现在时间：${timeHHMM(now)}（${isGroup ? '群聊，在场所有人都看得到' : input.mode === 'solo' ? '你一个人的独处时间' : `私聊，只有你和${who}两个人`}）。`)
+  if (input.mode === 'chat' && input.threadKey.startsWith('qq:')) {
+    dynamicParts.push('QQ 里同一个意思放在一条消息里。排诗句、歌词或清单可以单换行，另有一句值得单独发给对方时再空一行。')
+  }
   if (input.notice?.trim()) {
     dynamicParts.push(`刚刚发生的事：${input.notice.trim()}`)
   }
@@ -318,29 +336,17 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
     dynamicParts.push(`相关世界记忆：\n${worldSnippet}`)
   }
 
-  // ContextEcho 单轮正样本口语锚点（放末尾动态块，不污染静态 Prefix Cache，将模型从 Assistant Axis 拉回角色原声）
-  if (input.mode === 'chat') {
-    const anchors = pickVoiceAnchors(deps.persona, rel.turns + history.length + now.getMinutes(), 2)
-    if (anchors.length > 0) {
-      dynamicParts.push(`语感参考（只取轻盈自然的口吻与短句节奏，不要照抄内容）：「${anchors.join('」 / 「')}」`)
-    }
-  }
-
-  // HumanLM + Dialogue Act + SPINE 轻量隐状态对齐（0 训练、保 Prefix Cache）：
-  // 私聊每轮及群聊关键回合启用 1 行紧凑 <inner> 锚定「对话行为 + 独立判断 + 口吻」；
-  // 遇到观点施压/冲突时执行 SPINE 从零独立重审，剥离后不发给对方也不进历史。
   const recentAssistant = input.mode === 'chat'
     ? history.filter((m) => m.role === 'assistant').slice(-2)
     : []
-  const lastEndedWithQuestion = recentAssistant.length > 0
-    && /[？?]\s*$/.test(recentAssistant[recentAssistant.length - 1]!.content.trim())
-  const consecutiveQuestions = recentAssistant.filter((m) => /[？?]\s*$/.test(m.content.trim())).length
-  if (input.mode === 'chat' && lastEndedWithQuestion) {
-    dynamicParts.push(
-      consecutiveQuestions >= 2
-        ? '你刚才连续两轮都在句尾问对方问题了，这一轮优先接话或分享近况，说完就停。'
-        : '你上一轮已经在句尾问过对方问题了。',
-    )
+  // HumanLM + Dialogue Act + SPINE 轻量隐状态对齐（0 训练、保 Prefix Cache）：
+  // 私聊每轮及群聊关键回合启用 1 行紧凑 <inner> 锚定「对话行为 + 独立判断 + 口吻」；
+  // 遇到观点施压/冲突时执行 SPINE 从零独立重审，剥离后不发给对方也不进历史。
+  const lastAsked = recentAssistant.length > 0 && invitesAnswer(recentAssistant.at(-1)!.content)
+  if (lastAsked) {
+    dynamicParts.push(recentAssistant.length === 2 && invitesAnswer(recentAssistant[0]!.content)
+      ? '你刚才连续问了对方两次。若他没有请你追问，可以接住他说的话，或说一点自己的想法。'
+      : '你上一轮已经向对方提过一个问题。')
   }
 
   const isPushback = input.mode === 'chat' && PUSHBACK_RE.test(input.text)
@@ -351,21 +357,47 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
       || isPushback
       || bodyState.pad.p < deps.body.baseline.p - 0.16
       || COLD_OR_HOSTILE_RE.test(input.text)
-      || lastEndedWithQuestion
+      || lastAsked
     )
   if (useInnerMonologue) {
     const spineHint = (isPushback || isStrained || COLD_OR_HOSTILE_RE.test(input.text))
-      ? '对方此刻带有观点施压或情绪摩擦，先在「独立判断」里抛开对方想听什么、从零按自己的见闻站稳立场，再用温柔但清楚的口吻说出来。'
+      ? '对方此刻带有观点施压或情绪摩擦，先在「独立判断」里抛开对方想听什么、从零按自己的见闻站稳立场，再用自己的口吻说出来。'
       : ''
     dynamicParts.push(
-      `（开口前先写一行简短的 <inner>行为:接话/分享当下见闻/表达困惑/温和坚持/静静陪着/提问 | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的自然口语回复。${spineHint}「提问」不是默认选项，尤其打招呼或刚问过时优先自然接话；不要凭空编造正在削木头或做拼图，只有此刻状态里真在做某事才顺口提；说话简短轻盈（多数 1–2 句、25–50 字内），不用破折号「——」和「我这边/所以」书面腔；<inner> 里的内容不会发给对方，也不会记进对话历史。）`,
+      `（开口前先写一行简短的 <inner>行为:… | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的话。${spineHint}先听清对方在接哪句话。他希望你再说点什么，就自己往下聊；他对刚才的说法有意见，就在这句里换个说法。讲到自己的事，分清一向喜欢的、打算做的和此刻正在做的。<inner> 里的内容不会发给对方。）`,
     )
   }
 
   // 3) 跑灵魂原生轻量 Agent Loop（P0-3：默认固定一致的工具层顺序，保 Prefix Cache）
-  const effectiveUserText = input.mode === 'chat' && isGroup
-    ? `${who}: ${input.text || '（发来一张图片）'}`
-    : (input.text || '（对方发来一张图片，没有配文字）')
+  const batch = isGroup && input.groupMessages?.length ? input.groupMessages : undefined
+  const imageSources = input.groupImageSources ?? []
+  const mixedAuthors = batch?.some((m) => m.userId !== input.userId) || imageSources.some((m) => m.userId !== input.userId)
+  const persistChat = !input.ephemeral && input.mode === 'chat'
+  let effectiveUserText = input.text || '（对方发来一张图片，没有配文字）'
+  if (input.mode === 'chat' && isGroup) {
+    effectiveUserText = `${who}: ${input.text || '（发来一张图片）'}`
+    if (batch && mixedAuthors) {
+      const numbers = new Map<string, number>()
+      const label = (m: { userId?: string; userName?: string }) => {
+        if (!m.userId) return '发送者未标记'
+        if (!numbers.has(m.userId)) numbers.set(m.userId, numbers.size + 1)
+        return `${deps.relations.nameOf(m.userId, m.userName)}（发言人${numbers.get(m.userId)}）`
+      }
+      const lines = batch.map((m) => `${label(m)}: ${m.text || '[图片]'}`)
+      if (imageSources.length) lines.push(`附图发送者（按图片顺序）：${imageSources.map(label).join('、')}。`)
+      effectiveUserText = `这一批群消息按发言顺序排列，本轮接${label(input)}的话。\n${lines.join('\n')}`
+    }
+  }
+  // Capture the prompt's previous history first. The incoming message remains even if generation or delivery fails.
+  if (persistChat && !input.inputRecorded) {
+    for (const message of batch ?? [input]) {
+      deps.store.appendMessage({
+        threadKey: input.threadKey, role: 'user', userId: message.userId,
+        userName: deps.relations.nameOf(message.userId, message.userName),
+        content: message.text || '[图片]', toolSummary: null, mediaJson: null, createdAt: nowLocal(now),
+      })
+    }
+  }
 
   const loopRes = await runAgentLoop(
     { model: deps.chatModel, tools: deps.tools, store: deps.store, priceTable: deps.priceTable },
@@ -389,6 +421,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
         userName: who,
         groupId: input.groupId ?? null,
         messageId: input.messageId,
+        pendingReplyId: input.pendingReplyId,
         isGroup,
         solo: input.mode === 'solo',
         now,
@@ -429,56 +462,38 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   }
   const foldedSummary = loopRes.toolSummaries.length > 0 ? loopRes.toolSummaries.join('；') : null
 
-  // 4) 先落库 & 先投递回复（用户不用等后处理抽取）
-  if (!input.ephemeral && input.mode === 'chat') {
-    deps.store.appendMessage({
-      threadKey: input.threadKey,
-      role: 'user',
-      userId: input.userId,
-      userName: who,
-      content: input.text || '[图片]',
-      toolSummary: null,
-      mediaJson: null,
-      createdAt: nowLocal(now),
-    })
-    if (reply) {
-      deps.store.appendMessage({
-        threadKey: input.threadKey,
-        role: 'assistant',
-        userId: input.botId,
-        userName: deps.persona.name,
-        content: reply,
-        toolSummary: foldedSummary,
-        mediaJson: null,
-        createdAt: nowLocal(now),
-      })
-    }
-    deps.relations.noteTurn(input.userId, { displayName: input.userName, now })
-  }
-
   // 真实消耗一点精力（独处重活消耗更多）
   deps.body.spendEnergy(input.mode === 'solo' ? 0.04 : 0.015, now)
 
   let delivered = !input.onReply
+  let confirmedReply = reply
   if (reply && input.onReply) {
     try {
       await input.onReply(reply)
       delivered = true
     } catch (e) {
       delivered = false
+      confirmedReply = e instanceof PartialTextDeliveryError ? e.confirmedText : ''
       deps.store.logTrace({
         traceId,
         event: 'reply_deliver_error',
         level: 'error',
-        data: { error: (e as Error).message.slice(0, 200) },
+        data: { error: String(e instanceof Error ? e.message : e).slice(0, 200), confirmedChars: confirmedReply.length },
       })
     }
   }
+  if (persistChat && confirmedReply) {
+    deps.store.appendMessage({
+      threadKey: input.threadKey, role: 'assistant', userId: input.botId, userName: deps.persona.name,
+      content: confirmedReply, toolSummary: foldedSummary, mediaJson: null, createdAt: nowLocal(now),
+    })
+  }
+  if (persistChat && (confirmedReply || !input.onReply)) deps.relations.noteTurn(input.userId, { displayName: input.userName, now })
 
   // 5) 门控 + 多合一后处理抽取（跳过极短寒暄，省 token）
   let extracted: UnifiedExtract | null = null
   const aux = deps.auxModel ?? deps.chatModel
-  if (input.mode === 'chat' && !input.ephemeral && reply && !isTrivialMessage(input.text)) {
+  if (persistChat && confirmedReply && !isTrivialMessage(input.text)) {
     const existingTensions = deps.relations.get(input.userId).tensions
       .filter((t) => t.source === 'user')
       .map((t) => t.text)
@@ -489,7 +504,8 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
       traceId,
       who,
       userText: input.text,
-      reply,
+      // A reply to the whole group may quote other speakers. Only the focal person's own words enter their extraction.
+      reply: mixedAuthors ? '' : confirmedReply,
       existingTensions,
       regime,
       priceTable: deps.priceTable,
@@ -561,30 +577,20 @@ async function runUnifiedExtract(opts: {
       notes.push('近期两人处于负向情感覆盖期（NSO），请格外警惕敷衍、反讽与伪道歉。')
     }
     const tensionHint = notes.length > 0 ? `（背景：${notes.join(' ')}）\n\n` : ''
-    const res = await opts.model.complete({
-      messages: [
-        { role: 'system', content: UNIFIED_EXTRACT_SYSTEM },
-        { role: 'user', content: `${tensionHint}${opts.who}说：${opts.userText}\n\n我回复：${opts.reply}` },
-      ],
-      reasoningEffort: 'low',
+    const content = await completePrompt(opts.model, opts.store, {
+      scene: 'extract',
+      system: UNIFIED_EXTRACT_SYSTEM,
+      user: `${tensionHint}${opts.who}说：${opts.userText}\n\n${opts.reply ? `我回复：${opts.reply}` : '本批有多人发言，只整理以上这位群友亲口表达的内容。'}`,
       temperature: 0,
       signal: opts.signal,
+      priceTable: opts.priceTable,
     })
-    opts.store.recordTokens({
-      scene: 'extract',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, opts.priceTable),
-    })
-    const match = res.content.match(/\{[\s\S]*\}/)
+    const match = content.match(/\{[\s\S]*\}/)
     if (!match) {
-      opts.store.logTrace({ traceId: opts.traceId, event: 'extract_no_json', level: 'warn', data: { raw: res.content.slice(0, 120) } })
+      opts.store.logTrace({ traceId: opts.traceId, event: 'extract_no_json', level: 'warn', data: { raw: content.slice(0, 120) } })
       return null
     }
-    const normalized = normalizeRawExtraction(JSON.parse(match[0]))
+    const normalized = normalizeRawExtraction(JSON.parse(match[0]), opts.userText)
     const parsed = UnifiedExtractSchema.safeParse(normalized)
     if (!parsed.success) {
       opts.store.logTrace({ traceId: opts.traceId, event: 'extract_schema_fail', level: 'warn', data: { issues: parsed.error.issues.slice(0, 3) } })

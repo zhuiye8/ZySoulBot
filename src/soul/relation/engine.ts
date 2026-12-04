@@ -68,6 +68,19 @@ function normalizeTension(raw: Partial<RelationTension>): RelationTension {
   }
 }
 
+function countRecentFeels(r: RelationRecord, now: Date): { pos: number; neg: number } {
+  const cutoff = now.getTime() - 14 * 86_400_000
+  let pos = 0
+  let neg = 0
+  for (const f of r.feels) {
+    const at = Date.parse(f.at)
+    if (!Number.isFinite(at) || at < cutoff) continue
+    if (f.feel === 'better+' || f.feel === 'better++' || f.feel === 'repair') pos++
+    else if (f.feel === 'worse+' || f.feel === 'worse++') neg++
+  }
+  return { pos, neg }
+}
+
 export class RelationEngine {
   private store: SoulStore
   readonly defaultType: string
@@ -118,15 +131,7 @@ export class RelationEngine {
   // 计算近 14 天正负互动比（Gottman 情感覆盖判定依据）
   posNegRatio14d(userId: string, now: Date = new Date()): { pos: number; neg: number; ratio: number } {
     const r = this.get(userId)
-    const cutoff = now.getTime() - 14 * 86_400_000
-    let pos = 0
-    let neg = 0
-    for (const f of r.feels) {
-      const at = Date.parse(f.at)
-      if (!Number.isFinite(at) || at < cutoff) continue
-      if (f.feel === 'better+' || f.feel === 'better++' || f.feel === 'repair') pos++
-      else if (f.feel === 'worse+' || f.feel === 'worse++') neg++
-    }
+    const { pos, neg } = countRecentFeels(r, now)
     return { pos, neg, ratio: neg === 0 ? (pos > 0 ? 10 : 5) : pos / neg }
   }
 
@@ -405,15 +410,7 @@ export class RelationEngine {
   private decayTensionsInPlace(r: RelationRecord, now: Date): void {
     if (r.tensions.length === 0) return
     const nowMs = now.getTime()
-    const cutoff = nowMs - 14 * 86_400_000
-    let pos = 0
-    let neg = 0
-    for (const f of r.feels) {
-      const at = Date.parse(f.at)
-      if (!Number.isFinite(at) || at < cutoff) continue
-      if (f.feel === 'better+' || f.feel === 'better++' || f.feel === 'repair') pos++
-      else if (f.feel === 'worse+' || f.feel === 'worse++') neg++
-    }
+    const { pos, neg } = countRecentFeels(r, now)
     const ratio = neg === 0 ? (pos > 0 ? 6 : 0) : pos / neg
     const heavyStartDay = ratio >= 3.0 ? 7 : ratio >= 1.5 ? 14 : 21
     const nowStr = nowLocal(now)

@@ -56,32 +56,33 @@ export interface WorldSection {
   body: string
 }
 
-export interface PersonaPack {
+type ContentFiles = z.infer<typeof PackManifestSchema>['content']
+type PersonaText = Required<ContentFiles>
+type OptionalChapter = Exclude<keyof ContentFiles, 'identity'>
+
+export function readPersonaChapters(read: (chapter: OptionalChapter) => string): Record<OptionalChapter, string> {
+  return {
+    origin: read('origin'),
+    examples: read('examples'),
+    worldview: read('worldview'),
+    scenario: read('scenario'),
+    discipline: read('discipline'),
+    greeting: read('greeting'),
+  }
+}
+
+export interface PersonaPack extends PersonaText {
   id: string
   name: string
   summary: string
-  identity: string
-  origin: string
-  examples: string
-  worldview: string
-  scenario: string
-  discipline: string
-  greeting: string
   lore: LoreEntry[]
   activities: ActivityDef[]
   worldSections: WorldSection[]
   staticSystemPrompt: string
 }
 
-export interface RawPersonaPackFiles {
+export interface RawPersonaPackFiles extends ContentFiles {
   manifestJson: string
-  identity: string
-  origin?: string
-  examples?: string
-  worldview?: string
-  scenario?: string
-  discipline?: string
-  greeting?: string
   loreJson?: string | null
   activitiesJson?: string | null
 }
@@ -101,16 +102,14 @@ function parseWorldSections(raw: string): WorldSection[] {
   })
 }
 
-export function buildStaticSystemPrompt(p: {
-  identity: string
-  origin: string
-  examples: string
-  scenario: string
-  discipline: string
-}): string {
+export function personaIdentity(persona: { name?: string; identity: string }): string {
+  return `# 你是谁\n${persona.name ? `你是${persona.name}。\n` : ''}${persona.identity}\n\n从自己的经历、关系和此刻的感受出发说话。聊天记录和回忆保留当时说过的话。涉及你自己的身份和来历，以这里的自述为准。`
+}
+
+export function buildStaticSystemPrompt(p: Pick<PersonaText, 'identity' | 'origin' | 'examples' | 'scenario' | 'discipline'> & { name?: string }): string {
   const blocks: string[] = []
   if (p.identity) {
-    blocks.push(`# 你是谁\n${p.identity}${p.origin ? `\n\n## 你的来历\n${p.origin}` : ''}`)
+    blocks.push(`${personaIdentity(p)}${p.origin ? `\n\n## 你的来历\n${p.origin}` : ''}`)
   }
   if (p.examples) blocks.push(`# 语气锚点\n${p.examples}`)
   if (p.scenario) blocks.push(`# 你的日常处境\n${p.scenario}`)
@@ -124,12 +123,7 @@ export function parsePersonaPack(files: RawPersonaPackFiles): PersonaPack {
   if (!identity) {
     throw new Error(`人设包 "${parsed.id}" 的核心身份（identity）为空，拒绝空灵魂启动`)
   }
-  const origin = (files.origin ?? '').trim()
-  const examples = (files.examples ?? '').trim()
-  const worldview = (files.worldview ?? '').trim()
-  const scenario = (files.scenario ?? '').trim()
-  const discipline = (files.discipline ?? '').trim()
-  const greeting = (files.greeting ?? '').trim()
+  const sections = { identity, ...readPersonaChapters((chapter) => (files[chapter] ?? '').trim()) }
 
   let lore: LoreEntry[] = []
   if (files.loreJson) {
@@ -144,23 +138,15 @@ export function parsePersonaPack(files: RawPersonaPackFiles): PersonaPack {
     activities = z.array(ActivityDefSchema).parse(rawActs)
   }
 
-  const staticSystemPrompt = buildStaticSystemPrompt({ identity, origin, examples, scenario, discipline })
-
   return {
     id: parsed.id,
     name: parsed.name,
     summary: parsed.summary,
-    identity,
-    origin,
-    examples,
-    worldview,
-    scenario,
-    discipline,
-    greeting,
+    ...sections,
     lore,
     activities,
-    worldSections: parseWorldSections(worldview),
-    staticSystemPrompt,
+    worldSections: parseWorldSections(sections.worldview),
+    staticSystemPrompt: buildStaticSystemPrompt({ ...sections, name: parsed.name }),
   }
 }
 
@@ -190,29 +176,4 @@ export function pickRelevantWorldFacts(pack: PersonaPack, haystack: string, maxC
   }
 
   return snippets.join('\n\n')
-}
-
-// ContextEcho 单轮正样本口语锚点抽取器（纯函数，从 examples.md 抽取短原声放入末尾动态块，不污染静态 Prefix Cache）
-export function pickVoiceAnchors(pack: PersonaPack, seed: number, count = 2): string[] {
-  if (!pack.examples.trim() || count <= 0) return []
-  const lines = pack.examples
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#') && !l.startsWith('>') && !l.startsWith('-') && !l.startsWith('对方') && !l.includes('❌'))
-
-  const pool: string[] = []
-  const selfPrefix = new RegExp(`^${pack.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[：:]\\s*`)
-  for (const line of lines) {
-    const cleaned = line.replace(selfPrefix, '').trim()
-    if (cleaned.length >= 4 && cleaned.length <= 48 && !pool.includes(cleaned)) {
-      pool.push(cleaned)
-    }
-  }
-  if (pool.length === 0) return []
-  const out: string[] = []
-  const start = Math.abs(Math.floor(seed)) % pool.length
-  for (let i = 0; i < Math.min(count, pool.length); i++) {
-    out.push(pool[(start + i * 3) % pool.length]!)
-  }
-  return out
 }

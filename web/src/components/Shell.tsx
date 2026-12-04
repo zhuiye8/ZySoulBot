@@ -62,8 +62,7 @@ function ThemeModeToggle({
     <div
       role="radiogroup"
       aria-label="切换外观模式"
-      className="inline-flex items-center p-0.5 rounded-[8px] border"
-      style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--gray-6)' }}
+      className="inline-flex items-center p-0.5 rounded-[8px] border bg-inset"
     >
       {THEME_MODES.map((item) => {
         const Icon = item.icon
@@ -129,11 +128,11 @@ export function LoginScreen({
   }
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ backgroundColor: 'var(--canvas)' }}>
+    <div className="min-h-screen flex flex-col bg-canvas">
       <header className="px-6 py-4 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <BrandMark size={20} />
-          <span className="text-[15px] font-semibold tracking-tight" translate="no">
+          <span className="panel-title tracking-tight" translate="no">
             ZySoulBot
           </span>
         </div>
@@ -144,18 +143,18 @@ export function LoginScreen({
         <div className="ui-panel w-full max-w-[396px] p-7 space-y-6">
           <div className="space-y-1.5">
             <h1 className="text-[20px] font-semibold tracking-tight">进入数字灵魂中枢</h1>
-            <p className="text-[13px] leading-relaxed" style={{ color: 'var(--gray-11)' }}>
+            <p className="text-[13px] leading-relaxed text-muted">
               输入管理员口令以查看角色状态、记忆库与自主生活日志。
             </p>
           </div>
 
           <form onSubmit={(e) => { void submit(e) }} className="space-y-4" noValidate>
             <div className="space-y-1.5">
-              <label htmlFor="admin-pwd" className="block text-[13px] font-medium" style={{ color: 'var(--gray-12)' }}>
+              <label htmlFor="admin-pwd" className="block text-[13px] font-medium text-ink">
                 管理员口令
               </label>
               <div className="ui-input-group" data-invalid={Boolean(err)}>
-                <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--gray-10)' }} aria-hidden="true" />
+                <Lock className="w-4 h-4 shrink-0 text-subtle" aria-hidden="true" />
                 <input
                   ref={inputRef}
                   id="admin-pwd"
@@ -177,8 +176,7 @@ export function LoginScreen({
                   type="button"
                   aria-label={showPwd ? '隐藏口令' : '显示口令'}
                   onClick={() => setShowPwd((v) => !v)}
-                  className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-[6px] cursor-pointer transition-colors duration-150"
-                  style={{ color: 'var(--gray-11)' }}
+                  className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-[6px] cursor-pointer transition-colors duration-150 text-muted"
                 >
                   {showPwd ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
                 </button>
@@ -188,8 +186,7 @@ export function LoginScreen({
                   id="login-err"
                   role="alert"
                   aria-live="polite"
-                  className="text-[12px] pt-0.5"
-                  style={{ color: 'var(--danger-fg)' }}
+                  className="text-[12px] pt-0.5 text-danger-ink"
                 >
                   {err}
                 </p>
@@ -203,8 +200,7 @@ export function LoginScreen({
           </form>
 
           <div
-            className="pt-4 border-t flex items-center justify-between text-[12px]"
-            style={{ borderColor: 'var(--gray-6)', color: 'var(--gray-11)' }}
+            className="pt-4 border-t flex items-center justify-between text-[12px] text-muted"
           >
             <span className="font-mono-num" translate="no">ZySoulBot Admin</span>
             <span>本地受限会话 · CSRF 保护</span>
@@ -267,7 +263,7 @@ export function Shell({
           className="inline-flex items-center gap-2 min-w-0"
         >
           <BrandMark size={20} />
-          <span className="text-[15px] font-semibold tracking-tight truncate" translate="no">
+          <span className="panel-title tracking-tight truncate" translate="no">
             ZySoulBot
           </span>
         </AppLink>
@@ -283,13 +279,13 @@ export function Shell({
       </div>
 
       {/* 角色切换与返回大厅 */}
-      <div className="space-y-2 pb-3 border-b" style={{ borderColor: 'var(--gray-6)' }}>
+      <div className="space-y-2 pb-3 border-b">
         <AppLink
           to={{ page: 'hub' }}
           onClick={() => setMobileOpen(false)}
           className="ui-btn ui-btn-ghost w-full justify-start min-h-[32px] px-2.5 text-[13px]"
         >
-          <LayoutGrid className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--gray-10)' }} aria-hidden="true" />
+          <LayoutGrid className="w-3.5 h-3.5 shrink-0 text-subtle" aria-hidden="true" />
           <span>全部角色大厅</span>
         </AppLink>
         {activeBotId && botOptions.length > 0 && (
@@ -327,8 +323,7 @@ export function Shell({
               <span className="truncate flex-1">{item.label}</span>
               {item.id === 'soul' && (activeBot?.pendingTodos ?? 0) > 0 && (
                 <span
-                  className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-full font-semibold leading-none"
-                  style={{ backgroundColor: 'var(--warn-bg)', color: 'var(--warn-fg)' }}
+                  className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-full font-semibold leading-none bg-warn-wash text-warn-ink"
                 >
                   {activeBot!.pendingTodos}
                 </span>
@@ -339,7 +334,7 @@ export function Shell({
       </nav>
 
       {/* 底部退出操作 */}
-      <div className="pt-3 border-t" style={{ borderColor: 'var(--gray-6)' }}>
+      <div className="pt-3 border-t">
         <Button
           variant="ghost"
           size="sm"
@@ -356,12 +351,11 @@ export function Shell({
   const currentNav = NAV_ITEMS.find((n) => n.id === view)
 
   return (
-    <div className="min-h-screen flex" style={{ backgroundColor: 'var(--canvas)' }}>
+    <div className="min-h-screen flex bg-canvas">
       {!inHub && (
         <>
           <aside
-            className="hidden lg:block w-[232px] shrink-0 border-r sticky top-0 h-screen"
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--gray-6)' }}
+            className="hidden lg:block w-[232px] shrink-0 border-r sticky top-0 h-screen bg-panel"
           >
             {sidebarContent}
           </aside>
@@ -374,8 +368,7 @@ export function Shell({
                 aria-hidden="true"
               />
               <aside
-                className="fixed left-0 top-0 bottom-0 w-[256px] border-r z-10 overscroll-contain"
-                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--gray-6)' }}
+                className="fixed left-0 top-0 bottom-0 w-[256px] border-r z-10 overscroll-contain bg-panel"
               >
                 {sidebarContent}
               </aside>
@@ -397,7 +390,7 @@ export function Shell({
             {inHub ? (
               <div className="flex items-center gap-2 min-w-0">
                 <BrandMark size={20} />
-                <span className="text-[15px] font-semibold tracking-tight" translate="no">
+                <span className="panel-title tracking-tight" translate="no">
                   ZySoulBot
                 </span>
               </div>
@@ -415,13 +408,12 @@ export function Shell({
                 <div className="flex items-center gap-1.5 min-w-0 text-[13px]">
                   <AppLink
                     to={{ page: 'hub' }}
-                    className="hidden sm:inline truncate transition-colors hover:underline"
-                    style={{ color: 'var(--gray-11)' }}
+                    className="hidden sm:inline truncate transition-colors hover:underline text-muted"
                   >
                     {activeBot?.name ?? activeBotId}
                   </AppLink>
                   <span className="hidden sm:inline" style={{ color: 'var(--gray-8)' }} aria-hidden="true">/</span>
-                  <h1 className="text-[15px] font-semibold tracking-tight truncate">
+                  <h1 className="panel-title tracking-tight truncate">
                     {currentNav?.label}
                   </h1>
                 </div>

@@ -14,10 +14,10 @@ import type {
 } from '../../shared/ports.ts'
 import { nowLocal, timeHHMM } from '../../shared/time.ts'
 import type { BodyEngine } from '../body/engine.ts'
-import { trigramJaccard } from '../memory/engine.ts'
-import type { PersonaPack } from '../persona/pack.ts'
-import { estimateCostCny } from '../agent/loop.ts'
-import type { PriceTable } from '../agent/loop.ts'
+import { characterGrams, sharedGramCount, trigramJaccard } from '../memory/engine.ts'
+import { personaIdentity, type PersonaPack } from '../persona/pack.ts'
+import { completePrompt, parsePromptObject } from '../agent/model.ts'
+import type { PriceTable } from '../agent/model.ts'
 
 const ACTIVE_STAGES: DesireStage[] = ['seed', 'active', 'waiting_credential', 'waiting_approval', 'in_progress']
 
@@ -36,16 +36,9 @@ export function sameWant(a: string, b: string): boolean {
   if (!na || !nb) return false
   if (na === nb) return true
   if (na.length < 3 || nb.length < 3) return false
-  const grams = (s: string): Set<string> => {
-    const out = new Set<string>()
-    for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2))
-    return out
-  }
-  const gx = grams(na)
-  const gy = grams(nb)
-  if (gx.size === 0 || gy.size === 0) return false
-  let hit = 0
-  for (const g of gy) if (gx.has(g)) hit += 1
+  const gx = characterGrams(na, 2)
+  const gy = characterGrams(nb, 2)
+  const hit = sharedGramCount(gx, gy)
   return Math.max(hit / gx.size, hit / gy.size) >= 0.6
 }
 
@@ -162,6 +155,13 @@ export class DesireEngine {
     this.store.upsertDesire(desire)
   }
 
+  // 只有实际推进才同时刷新存续期限和更新时间。
+  saveProgress(desire: DesireRecord, stamp: string): void {
+    desire.lastProgressAt = stamp
+    desire.updatedAt = stamp
+    this.save(desire)
+  }
+
   // P1-STATE-01：进程重启或异常中断后恢复遗留的 in_progress 任务，避免永久卡死占用名额
   recoverInterrupted(now: Date = new Date(), inFlightIds: ReadonlySet<string> = new Set()): DesireRecord[] {
     const stamp = nowLocal(now)
@@ -213,9 +213,7 @@ export class DesireEngine {
       existing.thoughtCount += 1
       existing.strength = Math.min(1, Math.max(existing.strength, inp.strength ?? 0.5) + 0.06)
       existing.why = why || existing.why
-      existing.lastProgressAt = stamp
-      existing.updatedAt = stamp
-      this.store.upsertDesire(existing)
+      this.saveProgress(existing, stamp)
       return existing
     }
 
@@ -308,9 +306,7 @@ export class DesireEngine {
       d.stage = 'active'
       d.blocker = null
       d.progressNote = `需要的凭证「${credName}」已经填好了，可以接着做`
-      d.lastProgressAt = stamp
-      d.updatedAt = stamp
-      this.store.upsertDesire(d)
+      this.saveProgress(d, stamp)
       resumed.push(d)
     }
     return resumed
@@ -349,27 +345,16 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
 {"items":[{"id":"...","exitKind":"experience|create_work|social|build_skill","skillAction":"reuse|extend|create","skillName":"english-kebab","basedOn":"可选","spec":"纯功能输入输出","needsCredential":false,"blocker":null}]}`
 
     try {
-      const res = await deps.model.complete({
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-        reasoningEffort: 'low',
+      const content = await completePrompt(deps.model, this.store, {
+        scene: 'desire_shape',
+        system,
+        user,
         temperature: 0.2,
         signal: opts.signal,
+        priceTable: deps.priceTable,
       })
-      this.store.recordTokens({
-        scene: 'desire_shape',
-        model: res.model,
-        inputTokens: res.usage.inputTokens,
-        cachedTokens: res.usage.cachedTokens,
-        outputTokens: res.usage.outputTokens,
-        reasoningTokens: res.usage.reasoningTokens,
-        estCostCny: estimateCostCny(res.usage, deps.priceTable),
-      })
-      const m = res.content.match(/\{[\s\S]*\}/)
-      if (!m) return 0
-      const parsed = ShapeResponseSchema.safeParse(JSON.parse(m[0]))
+      const parsed = parsePromptObject(content, ShapeResponseSchema)
+      if (!parsed) return 0
       if (!parsed.success) {
         this.store.logTrace({ traceId: opts.traceId, event: 'desire_shape_schema_fail', level: 'warn', data: { issues: parsed.error.issues.slice(0, 2) } })
         return 0
@@ -450,7 +435,7 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
       ...this.store.listDesires(['active', 'fulfilled']).slice(0, 4).map((d) => d.want),
     ].slice(0, 4)
 
-    const system = `你就是${deps.persona.name}。${deps.persona.summary || deps.persona.identity.slice(0, 140)}
+    const system = `${personaIdentity(deps.persona)}
 现在是 ${timeHHMM(now)}，身边安静，没人找你说话。刚才脑海里忽然浮起一条记忆。
 它有没有让你联想到什么？什么都没想出来是最正常的（选 none），绝不硬凑，不要重复套用「A和B不是一回事」「隔着一层纸」这类哲理套话，也不要反复围绕刚做过的同一个话题打转。
 只输出严格 JSON：
@@ -462,28 +447,16 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
     const user = `此刻状态：\n${deps.body.renderBodyFacts(now, undefined, { includeInternalCauses: false })}\n\n浮上来的记忆（${pick.createdAt.slice(0, 10)}）：\n${pick.text}${pick.about.length ? `\n（相关人：${pick.about.join('、')}）` : ''}${topicNote}`
 
     try {
-      const res = await deps.model.complete({
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-        reasoningEffort: 'low',
+      const content = await completePrompt(deps.model, this.store, {
+        scene: 'wander',
+        system,
+        user,
         temperature: 0.8,
         signal: opts.signal,
+        priceTable: deps.priceTable,
       })
-      this.store.recordTokens({
-        scene: 'wander',
-        model: res.model,
-        inputTokens: res.usage.inputTokens,
-        cachedTokens: res.usage.cachedTokens,
-        outputTokens: res.usage.outputTokens,
-        reasoningTokens: res.usage.reasoningTokens,
-        estCostCny: estimateCostCny(res.usage, deps.priceTable),
-      })
-      const m = res.content.match(/\{[\s\S]*\}/)
-      if (!m) return { kind: 'none' }
-      const parsed = MindWanderSchema.safeParse(JSON.parse(m[0]))
-      if (!parsed.success || parsed.data.kind === 'none') return { kind: 'none' }
+      const parsed = parsePromptObject(content, MindWanderSchema)
+      if (!parsed?.success || parsed.data.kind === 'none') return { kind: 'none' }
 
       if (parsed.data.kind === 'feeling' && parsed.data.affect && parsed.data.affect !== 'neutral') {
         const note = parsed.data.feelingNote || `忽然想起：${pick.text.slice(0, 40)}`

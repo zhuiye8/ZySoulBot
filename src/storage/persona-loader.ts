@@ -1,7 +1,7 @@
 // 文件系统人设包加载适配器（将 node:fs I/O 隔离在 storage 层，保持 soul/ 纯净）。
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PackManifestSchema, parsePersonaPack } from '../soul/persona/pack.ts'
+import { PackManifestSchema, parsePersonaPack, readPersonaChapters } from '../soul/persona/pack.ts'
 import type { PersonaPack } from '../soul/persona/pack.ts'
 
 function readOptionalText(filePath: string): string {
@@ -24,12 +24,10 @@ export function loadPersonaPack(packDir: string): PersonaPack {
   return parsePersonaPack({
     manifestJson,
     identity: readOptionalText(join(dir, parsed.content.identity)),
-    origin: parsed.content.origin ? readOptionalText(join(dir, parsed.content.origin)) : '',
-    examples: parsed.content.examples ? readOptionalText(join(dir, parsed.content.examples)) : '',
-    worldview: parsed.content.worldview ? readOptionalText(join(dir, parsed.content.worldview)) : '',
-    scenario: parsed.content.scenario ? readOptionalText(join(dir, parsed.content.scenario)) : '',
-    discipline: parsed.content.discipline ? readOptionalText(join(dir, parsed.content.discipline)) : '',
-    greeting: parsed.content.greeting ? readOptionalText(join(dir, parsed.content.greeting)) : '',
+    ...readPersonaChapters((chapter) => {
+      const fileName = parsed.content[chapter]
+      return fileName ? readOptionalText(join(dir, fileName)) : ''
+    }),
     loreJson: existsSync(lorePath) ? readFileSync(lorePath, 'utf8') : null,
     activitiesJson: existsSync(actPath) ? readFileSync(actPath, 'utf8') : null,
   })

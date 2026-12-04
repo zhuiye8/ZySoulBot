@@ -159,6 +159,16 @@ test('Hono Admin API: auth + CSRF + overview + FTS5 memories + persona hot-reloa
     })
     assert.equal(savePersona.status, 200)
     assert.match(bot.soul.persona.scenario, /细雨/)
+    const worldviewSave = await api.request('/api/bots/nahida/persona', {
+      method: 'PUT', headers: mutHeaders,
+      body: JSON.stringify({ file: 'worldview.md', content: '## 木桥\n一座新修的木桥。' }),
+    })
+    assert.equal(worldviewSave.status, 200)
+    const worldview = await bot.soul.tools.get('read_worldview')!.execute({ topic: '木桥' }, {
+      botId: 'nahida', userId: 'guest', userName: '访客', threadKey: 'test',
+      isGroup: false, solo: false, now: new Date(),
+    })
+    assert.match(worldview.output, /新修的木桥/)
 
     // 6) 凭证填写（返回遮罩，不泄露明文）
     const fillCred = await api.request('/api/bots/nahida/credentials/weather_api', {

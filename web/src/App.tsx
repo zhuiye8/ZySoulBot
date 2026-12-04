@@ -15,6 +15,8 @@ import { WorksView } from './views/WorksView.tsx'
 import { SoulView } from './views/SoulView.tsx'
 import { UsageView } from './views/UsageView.tsx'
 
+const TAB_VIEWS = { life: InnerLifeView, memory: MemoryView, works: WorksView, soul: SoulView }
+
 function resolveEffectiveMode(mode: ThemeMode): 'light' | 'dark' {
   if (mode === 'light' || mode === 'dark') return mode
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
@@ -145,8 +147,8 @@ export function App() {
 
   if (authState === 'loading') {
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: 'var(--canvas)' }}>
-        <span className="text-[13px]" style={{ color: 'var(--gray-11)' }}>正在连接后台服务…</span>
+      <div className="min-h-screen flex items-center justify-center bg-canvas">
+        <span className="text-[13px] text-muted">正在连接后台服务…</span>
       </div>
     )
   }
@@ -160,6 +162,9 @@ export function App() {
     )
   }
 
+  const TabView = route.page === 'bot' && route.view in TAB_VIEWS
+    ? TAB_VIEWS[route.view as keyof typeof TAB_VIEWS]
+    : null
   const resetKey = route.page === 'hub' ? 'hub' : `${route.botId}:${route.view}:${route.tab ?? ''}`
 
   return (
@@ -188,32 +193,9 @@ export function App() {
                   onRetry={() => { void refreshOverview(route.botId) }}
                 />
               )}
-              {route.view === 'life' && (
-                <InnerLifeView
-                  botId={route.botId}
-                  initialTab={route.tab}
-                  onTabChange={(tab) => navigateTo({ page: 'bot', botId: route.botId, view: 'life', tab }, true)}
-                />
-              )}
-              {route.view === 'memory' && (
-                <MemoryView
-                  botId={route.botId}
-                  initialTab={route.tab}
-                  onTabChange={(tab) => navigateTo({ page: 'bot', botId: route.botId, view: 'memory', tab }, true)}
-                />
-              )}
-              {route.view === 'works' && (
-                <WorksView
-                  botId={route.botId}
-                  initialTab={route.tab}
-                  onTabChange={(tab) => navigateTo({ page: 'bot', botId: route.botId, view: 'works', tab }, true)}
-                />
-              )}
-              {route.view === 'soul' && (
-                <SoulView
-                  botId={route.botId}
-                  initialTab={route.tab}
-                  onTabChange={(tab) => navigateTo({ page: 'bot', botId: route.botId, view: 'soul', tab }, true)}
+              {TabView && (
+                <TabView botId={route.botId} initialTab={route.tab}
+                  onTabChange={(tab) => navigateTo({ ...route, tab }, true)}
                 />
               )}
               {route.view === 'usage' && (

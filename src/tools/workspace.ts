@@ -17,7 +17,7 @@ import type { RegisteredTool, SoulStore, ToolRunContext } from '../shared/ports.
 import { nowLocal } from '../shared/time.ts'
 import { CredFieldSchema } from '../soul/governance/credentials.ts'
 import type { CredentialStore } from '../soul/governance/credentials.ts'
-import type { InMemoryToolRegistry } from './registry.ts'
+import { toolSpec, type InMemoryToolRegistry } from './registry.ts'
 
 const MAX_READ_BYTES = 256 * 1024
 const SAFE_ENV_KEYS = new Set([
@@ -269,6 +269,10 @@ export function registerWorkspaceTools(
   mkdirSync(join(root, 'skills'), { recursive: true })
   const allowExec = deps.allowUnsafeLocalExec ?? true
   const injectCredPath = deps.injectCredentialsPath ?? allowExec
+  const executeInWorkspace = (command: string, cwd: string, timeoutMs: number) => {
+    const extraEnv = injectCredPath ? { ZYSOUL_CREDENTIALS: resolve(deps.credentials.path) } : undefined
+    return runShellCommand(command, cwd, buildMinimalEnv(extraEnv), timeoutMs)
+  }
 
   const registerGuarded = (tool: RegisteredTool): void => {
     registry.register({
@@ -284,14 +288,9 @@ export function registerWorkspaceTools(
 
   registerGuarded({
     layer: 'create',
-    spec: {
-      name: 'workspace_list',
-      description: '列出自己工作区目录里的文件与子目录。',
-      parameters: {
-        type: 'object',
-        properties: { dir: { type: 'string', description: '相对路径，默认 .' } },
-      },
-    },
+    spec: toolSpec('workspace_list', '列出自己工作区目录里的文件与子目录。', {
+      dir: '相对路径，默认 .',
+    }),
     async execute(args) {
       const { dir } = ListArgsSchema.parse(args)
       const target = safeResolveInWorkspace(root, dir)
@@ -319,15 +318,9 @@ export function registerWorkspaceTools(
 
   registerGuarded({
     layer: 'create',
-    spec: {
-      name: 'workspace_read',
-      description: '读取自己工作区里的文本文件（代码、SKILL.md、笔记等）。',
-      parameters: {
-        type: 'object',
-        properties: { path: { type: 'string', description: '工作区内的相对路径' } },
-        required: ['path'],
-      },
-    },
+    spec: toolSpec('workspace_read', '读取自己工作区里的文本文件（代码、SKILL.md、笔记等）。', {
+      path: '工作区内的相对路径',
+    }, ['path']),
     async execute(args) {
       const { path } = ReadArgsSchema.parse(args)
       const target = safeResolveInWorkspace(root, path)
@@ -344,18 +337,10 @@ export function registerWorkspaceTools(
 
   registerGuarded({
     layer: 'create',
-    spec: {
-      name: 'workspace_write',
-      description: '在自己工作区里创建或覆盖文件（如写脚本、写 skills/<name>/SKILL.md）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          path: { type: 'string', description: '工作区内的相对路径' },
-          content: { type: 'string', description: '文件完整内容' },
-        },
-        required: ['path', 'content'],
-      },
-    },
+    spec: toolSpec('workspace_write', '在自己工作区里创建或覆盖文件（如写脚本、写 skills/<name>/SKILL.md）。', {
+      path: '工作区内的相对路径',
+      content: '文件完整内容',
+    }, ['path', 'content']),
     async execute(args) {
       const { path, content } = WriteArgsSchema.parse(args)
       const target = safeResolveInWorkspace(root, path)
@@ -381,18 +366,10 @@ export function registerWorkspaceTools(
 
   registerGuarded({
     layer: 'create',
-    spec: {
-      name: 'workspace_run',
-      description: '在自己工作区里运行脚本或命令（支持 Python/Node，环境变量 ZYSOUL_CREDENTIALS 指向凭证文件）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          command: { type: 'string', description: '要执行的命令' },
-          timeoutSec: { type: 'number', description: '超时秒数（1-60，默认 30）' },
-        },
-        required: ['command'],
-      },
-    },
+    spec: toolSpec('workspace_run', '在自己工作区里运行脚本或命令（支持 Python/Node，环境变量 ZYSOUL_CREDENTIALS 指向凭证文件）。', {
+      command: '要执行的命令',
+      timeoutSec: { type: 'number', description: '超时秒数（1-60，默认 30）' },
+    }, ['command']),
     async execute(args) {
       const { command, timeoutSec } = RunArgsSchema.parse(args)
       if (!allowExec) {
@@ -404,9 +381,7 @@ export function registerWorkspaceTools(
       if (isDangerousCommand(command)) {
         return { output: '该命令命中系统安全护栏，已被拒绝执行。', isError: true }
       }
-      const extraEnv = injectCredPath ? { ZYSOUL_CREDENTIALS: resolve(deps.credentials.path) } : undefined
-      const env = buildMinimalEnv(extraEnv)
-      const res = await runShellCommand(command, root, env, timeoutSec * 1000)
+      const res = await executeInWorkspace(command, root, timeoutSec * 1000)
       const safeOut = scrubSecrets(res.stdout.trim(), deps.credentials)
       const safeErr = scrubSecrets(res.stderr.trim(), deps.credentials)
       const combined = [
@@ -423,19 +398,11 @@ export function registerWorkspaceTools(
 
   registerGuarded({
     layer: 'create',
-    spec: {
-      name: 'register_skill',
-      description: '把工作区 skills/<name>/ 里做好的新技能自检并登记进能力台账（必须先写好 SKILL.md）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          name: { type: 'string', description: '技能名（小写字母、数字、短横线）' },
-          summary: { type: 'string', description: '一句话说明这项本领能做什么' },
-          verifyCommand: { type: 'string', description: '可选自检命令（返回码 0 才算通过）' },
-        },
-        required: ['name', 'summary'],
-      },
-    },
+    spec: toolSpec('register_skill', '把工作区 skills/<name>/ 里做好的新技能自检并登记进能力台账（必须先写好 SKILL.md）。', {
+      name: '技能名（小写字母、数字、短横线）',
+      summary: '一句话说明这项本领能做什么',
+      verifyCommand: '可选自检命令（返回码 0 才算通过）',
+    }, ['name', 'summary']),
     async execute(args, ctx) {
       const { name, summary, verifyCommand } = RegisterSkillArgsSchema.parse(args)
       const skillDir = safeResolveInWorkspace(root, join('skills', name))
@@ -453,9 +420,7 @@ export function registerWorkspaceTools(
         if (isDangerousCommand(verifyCommand)) {
           return { output: '自检命令命中安全护栏，已被拒绝。', isError: true }
         }
-        const extraEnv = injectCredPath ? { ZYSOUL_CREDENTIALS: resolve(deps.credentials.path) } : undefined
-        const env = buildMinimalEnv(extraEnv)
-        const check = await runShellCommand(verifyCommand, skillDir, env, 20_000)
+        const check = await executeInWorkspace(verifyCommand, skillDir, 20_000)
         if (check.exitCode !== 0) {
           const safeMsg = scrubSecrets(check.stderr || check.stdout, deps.credentials)
           return {
@@ -481,35 +446,27 @@ export function registerWorkspaceTools(
 
   registerGuarded({
     layer: 'create',
-    spec: {
-      name: 'request_credential',
-      description: '当需要外部服务（如生图、地图、音乐）的 API 密钥时，登记需要的字段与申请说明，管理员会在后台安全填写（密钥绝不经过聊天）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          name: { type: 'string', description: '稳定标识，如 image-gen' },
-          label: { type: 'string', description: '人话名称，如 生图服务' },
-          provider: { type: 'string', description: '供应商代号，如 aliyun-wanx' },
-          providerName: { type: 'string', description: '供应商中文名，如 阿里云通义万相' },
-          why: { type: 'string', description: '你为什么需要它' },
-          howto: { type: 'string', description: '去哪里申请、需要复制什么' },
-          fields: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                key: { type: 'string' },
-                label: { type: 'string' },
-                type: { type: 'string', enum: ['text', 'secret'] },
-                required: { type: 'boolean' },
-              },
-              required: ['key', 'label'],
-            },
+    spec: toolSpec('request_credential', '当需要外部服务（如生图、地图、音乐）的 API 密钥时，登记需要的字段与申请说明，管理员会在后台安全填写（密钥绝不经过聊天）。', {
+      name: '稳定标识，如 image-gen',
+      label: '人话名称，如 生图服务',
+      provider: '供应商代号，如 aliyun-wanx',
+      providerName: '供应商中文名，如 阿里云通义万相',
+      why: '你为什么需要它',
+      howto: '去哪里申请、需要复制什么',
+      fields: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            key: { type: 'string' },
+            label: { type: 'string' },
+            type: { type: 'string', enum: ['text', 'secret'] },
+            required: { type: 'boolean' },
           },
+          required: ['key', 'label'],
         },
-        required: ['name', 'label', 'provider', 'fields'],
       },
-    },
+    }, ['name', 'label', 'provider', 'fields']),
     async execute(args, ctx) {
       const parsed = RequestCredArgsSchema.parse(args)
       const { need } = deps.credentials.registerNeed({ ...parsed, now: ctx.now })
@@ -523,15 +480,9 @@ export function registerWorkspaceTools(
 
   registerGuarded({
     layer: 'create',
-    spec: {
-      name: 'read_credential',
-      description: '检查某项外部服务凭证是否已填好（返回是否就绪及字段名，不在上下文暴露敏感密文；脚本通过 ZYSOUL_CREDENTIALS 文件读取实际值）。',
-      parameters: {
-        type: 'object',
-        properties: { name: { type: 'string', description: '凭证标识，如 image-gen' } },
-        required: ['name'],
-      },
-    },
+    spec: toolSpec('read_credential', '检查某项外部服务凭证是否已填好（返回是否就绪及字段名，不在上下文暴露敏感密文；脚本通过 ZYSOUL_CREDENTIALS 文件读取实际值）。', {
+      name: '凭证标识，如 image-gen',
+    }, ['name']),
     async execute(args) {
       const { name } = ReadCredArgsSchema.parse(args)
       const vals = deps.credentials.getValues(name)

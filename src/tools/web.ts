@@ -3,10 +3,11 @@
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
+import { jsonPost, readBoundedBytes, requestSignal } from '../transport/http.ts'
 import { z } from 'zod'
 import { resolveEnvValue } from '../shared/time.ts'
-import type { InMemoryToolRegistry } from './registry.ts'
+import { toolSpec, type InMemoryToolRegistry } from './registry.ts'
 
 const MAX_WEB_FETCH_BYTES = 512 * 1024
 const MAX_WEB_REDIRECTS = 3
@@ -41,87 +42,29 @@ const FetchArgsSchema = z.object({
   url: z.string().url().max(600),
 })
 
-function isPublicIpv4Parts(a: number, b: number, c: number, d: number): boolean {
-  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
-  if (a === 0 || a === 10 || a === 127) return false
-  if (a === 100 && b >= 64 && b <= 127) return false // CGNAT
-  if (a === 169 && b === 254) return false // link-local / cloud metadata
-  if (a === 172 && b >= 16 && b <= 31) return false
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false
-  if (a === 192 && b === 168) return false
-  if (a === 198 && (b === 18 || b === 19)) return false
-  if (a === 198 && b === 51 && c === 100) return false
-  if (a === 203 && b === 0 && c === 113) return false
-  if (a >= 224) return false // multicast & reserved
-  return true
-}
-
-function expandIpv6(raw: string): number[] | null {
-  const ip = raw.toLowerCase().split('%')[0] ?? ''
-  if (!ip) return null
-  // 处理末尾内嵌 IPv4 形式，如 ::ffff:127.0.0.1
-  let normalized = ip
-  const lastColon = ip.lastIndexOf(':')
-  if (lastColon >= 0 && ip.slice(lastColon + 1).includes('.')) {
-    const v4 = ip.slice(lastColon + 1).split('.').map(Number)
-    if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null
-    const hi = ((v4[0]! << 8) | v4[1]!).toString(16)
-    const lo = ((v4[2]! << 8) | v4[3]!).toString(16)
-    normalized = `${ip.slice(0, lastColon)}:${hi}:${lo}`
+// Apply the same IPv4 restrictions to native, compatible, mapped and NAT64 addresses.
+const blocked = new BlockList()
+const ipv4Subnets: Array<[string, number]> = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
+  ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
+  ['224.0.0.0', 3],
+]
+for (const [address, prefix] of ipv4Subnets) {
+  blocked.addSubnet(address, prefix, 'ipv4')
+  for (const network of ['::', '::ffff:', '64:ff9b::']) {
+    blocked.addSubnet(network + address, 96 + prefix, 'ipv6')
   }
-
-  const halves = normalized.split('::')
-  if (halves.length > 2) return null
-  const left = halves[0] ? halves[0].split(':').filter(Boolean) : []
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : []
-  if (halves.length === 1 && left.length !== 8) return null
-  const missing = 8 - (left.length + right.length)
-  if (missing < 0) return null
-  const parts = halves.length === 2
-    ? [...left, ...Array.from({ length: missing }, () => '0'), ...right]
-    : left
-  if (parts.length !== 8) return null
-  const groups: number[] = []
-  for (const p of parts) {
-    if (!/^[0-9a-f]{1,4}$/.test(p)) return null
-    groups.push(Number.parseInt(p, 16))
-  }
-  return groups
 }
+const ipv6Subnets: Array<[string, number]> = [
+  ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['100::', 64], ['2001:db8::', 32],
+]
+for (const [address, prefix] of ipv6Subnets) blocked.addSubnet(address, prefix, 'ipv6')
 
 export function isPublicIpAddress(rawIp: string): boolean {
-  const clean = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0] ?? ''
-  const kind = isIP(clean)
-  if (kind === 4) {
-    const parts = clean.split('.').map(Number)
-    return isPublicIpv4Parts(parts[0]!, parts[1]!, parts[2]!, parts[3]!)
-  }
-  if (kind === 6) {
-    const g = expandIpv6(clean)
-    if (!g) return false
-    const allZero = g.every((x) => x === 0)
-    if (allZero) return false // ::
-    if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return false // ::1
-    // IPv4-mapped (::ffff:0:0/96) 与 IPv4-compatible (::/96)
-    if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) {
-      const a = (g[6]! >> 8) & 0xff
-      const b = g[6]! & 0xff
-      const c = (g[7]! >> 8) & 0xff
-      const d = g[7]! & 0xff
-      return isPublicIpv4Parts(a, b, c, d)
-    }
-    // NAT64 well-known prefix 64:ff9b::/96
-    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
-      return isPublicIpv4Parts((g[6]! >> 8) & 0xff, g[6]! & 0xff, (g[7]! >> 8) & 0xff, g[7]! & 0xff)
-    }
-    if ((g[0]! & 0xfe00) === 0xfc00) return false // fc00::/7 ULA
-    if ((g[0]! & 0xffc0) === 0xfe80) return false // fe80::/10 link-local
-    if ((g[0]! & 0xff00) === 0xff00) return false // ff00::/8 multicast
-    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return false // 100::/64 discard
-    if (g[0] === 0x2001 && g[1] === 0x0db8) return false // documentation
-    return true
-  }
-  return false
+  const address = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0] ?? ''
+  const family = isIP(address)
+  return family !== 0 && !blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')
 }
 
 // SSRF 防护（P0-SEC-02）：规范化末尾点，拦截本机/内网域名、IPv4、IPv6 及 IPv4-mapped IPv6
@@ -147,43 +90,6 @@ export function isSafePublicUrl(rawUrl: string): boolean {
   return true
 }
 
-async function readStreamBounded(
-  res: Response,
-  maxBytes: number,
-): Promise<{ text: string; overflowed: boolean }> {
-  if (!res.body) {
-    const txt = await res.text()
-    const bytes = Buffer.byteLength(txt, 'utf8')
-    if (bytes > maxBytes) {
-      return { text: Buffer.from(txt, 'utf8').subarray(0, maxBytes).toString('utf8'), overflowed: true }
-    }
-    return { text: txt, overflowed: false }
-  }
-  const reader = res.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  let overflowed = false
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value) continue
-      if (total + value.byteLength > maxBytes) {
-        const remain = Math.max(0, maxBytes - total)
-        if (remain > 0) chunks.push(value.subarray(0, remain))
-        overflowed = true
-        await reader.cancel().catch(() => {})
-        break
-      }
-      chunks.push(value)
-      total += value.byteLength
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  return { text: Buffer.concat(chunks).toString('utf8'), overflowed }
-}
-
 async function resolveAndVerifyHost(
   hostname: string,
   lookupImpl: DnsLookupFn,
@@ -194,108 +100,59 @@ async function resolveAndVerifyHost(
     return isPublicIpAddress(clean) ? { address: clean, family: ipKind } : null
   }
   const records = await lookupImpl(clean)
-  if (!records.length) return null
-  for (const r of records) {
-    if (!isPublicIpAddress(r.address)) return null
-  }
-  return records[0]!
+  return records.every((r) => isPublicIpAddress(r.address)) ? records[0] ?? null : null
 }
 
-// 绑定已验证 IP 发起单跳 HTTP/HTTPS 请求：阻断 DNS 重绑定、返回 location 由上层逐跳重验、强制流式字节预算
-async function pinnedPublicHttpGet(
-  rawUrl: string,
+interface WebReply {
+  status: number
+  contentType: string
+  location: string | null
+  body: AsyncIterable<Uint8Array> | null
+  discard(): void
+}
+
+const userAgent = 'ZySoulBot/0.1 (companion reader)'
+
+function pinnedPublicHttpGet(
+  url: URL,
   pinned: { address: string; family: number },
-  maxBytes: number,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<{ status: number; contentType: string; location: string | null; text: string; overflowed: boolean }> {
-  const u = new URL(rawUrl)
-  const isHttps = u.protocol === 'https:'
-  const reqFn = isHttps ? httpsRequest : httpRequest
-  const port = u.port ? Number(u.port) : (isHttps ? 443 : 80)
-
-  return new Promise((resolveReq, rejectReq) => {
-    const req = reqFn(
-      {
-        protocol: u.protocol,
-        hostname: u.hostname,
-        port,
-        path: `${u.pathname}${u.search}`,
-        method: 'GET',
-        headers: {
-          Host: u.host,
-          'User-Agent': 'ZySoulBot/0.1 (companion reader)',
-        },
-        // 将实际 TCP 连接绑定到已校验通过的公网 IP，防止 TOCTOU DNS 重绑定
-        lookup: (_host, _opts, cb) => {
-          cb(null, pinned.address, pinned.family)
-        },
-        ...(isHttps ? { servername: u.hostname.replace(/^\[|\]$/g, '') } : {}),
-      },
-      (res) => {
-        const status = res.statusCode ?? 0
-        const contentType = String(res.headers['content-type'] ?? '')
-        const location = typeof res.headers.location === 'string' ? res.headers.location : null
-        if (REDIRECT_STATUSES.has(status)) {
-          res.resume()
-          resolveReq({ status, contentType, location, text: '', overflowed: false })
-          return
-        }
-        const chunks: Buffer[] = []
-        let total = 0
-        let overflowed = false
-        res.on('data', (chunk: Buffer) => {
-          if (overflowed) return
-          if (total + chunk.length > maxBytes) {
-            const remain = Math.max(0, maxBytes - total)
-            if (remain > 0) chunks.push(chunk.subarray(0, remain))
-            overflowed = true
-            res.destroy()
-            resolveReq({
-              status,
-              contentType,
-              location: null,
-              text: Buffer.concat(chunks).toString('utf8'),
-              overflowed: true,
-            })
-            return
-          }
-          chunks.push(chunk)
-          total += chunk.length
-        })
-        res.on('end', () => {
-          if (!overflowed) {
-            resolveReq({
-              status,
-              contentType,
-              location: null,
-              text: Buffer.concat(chunks).toString('utf8'),
-              overflowed: false,
-            })
-          }
-        })
-        res.on('error', (err) => {
-          if (!overflowed) rejectReq(err)
-        })
-      },
-    )
-
-    const onAbort = (): void => {
-      req.destroy(new Error('Request aborted'))
-    }
-    if (signal) {
-      if (signal.aborted) {
-        onAbort()
-        return
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
-    }
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error('Request timeout'))
+): Promise<WebReply> {
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest
+  // The verified address is the only connection candidate. URL hostname still supplies Host, SNI and the certificate name.
+  url.username = url.password = ''
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      agent: false,
+      family: pinned.family,
+      lookup: (_hostname, _options, cb) => cb(null, pinned.address, pinned.family),
+      headers: { 'User-Agent': userAgent },
+      signal,
+    }, (res) => {
+      resolve({
+        status: res.statusCode ?? 0,
+        contentType: res.headers['content-type'] ?? '',
+        location: res.headers.location ?? null,
+        body: res,
+        discard: () => { res.destroy() },
+      })
     })
-    req.on('error', (err) => rejectReq(err))
+    req.on('error', reject)
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('Request timeout')))
     req.end()
   })
+}
+
+async function fetchTestReply(fetchImpl: typeof fetch, url: string, signal: AbortSignal): Promise<WebReply> {
+  const res = await fetchImpl(url, { headers: { 'User-Agent': userAgent }, redirect: 'manual', signal })
+  return {
+    status: res.status,
+    contentType: res.headers.get('content-type') ?? '',
+    location: res.headers.get('location'),
+    body: res.body,
+    discard: () => { void res.body?.cancel().catch(() => {}) },
+  }
 }
 
 export function stripHtmlToText(html: string): string {
@@ -322,16 +179,8 @@ async function callStreamableMcp(
   signal?: AbortSignal,
 ): Promise<string> {
   const key = cfg.apiKey ? resolveEnvValue(cfg.apiKey) : ''
-  const timeout = AbortSignal.timeout(timeoutMs)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
   const res = await fetchImpl(cfg.url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      ...(key ? { Authorization: `Bearer ${key}` } : {}),
-    },
-    body: JSON.stringify({
+    ...jsonPost({
       jsonrpc: '2.0',
       id: Date.now(),
       method: 'tools/call',
@@ -339,8 +188,8 @@ async function callStreamableMcp(
         name: cfg.toolName || 'bailian_web_search',
         arguments: { query },
       },
-    }),
-    signal: combined,
+    }, { Accept: 'application/json, text/event-stream', ...(key ? { Authorization: `Bearer ${key}` } : {}) }),
+    signal: requestSignal(timeoutMs, signal),
   })
   if (!res.ok) throw new Error(`MCP HTTP ${res.status}`)
   const raw = await res.text()
@@ -367,19 +216,15 @@ async function callResponsesSearch(
 ): Promise<string> {
   const base = cfg.baseUrl.replace(/\/+$/, '')
   const key = resolveEnvValue(cfg.apiKey)
-  const timeout = AbortSignal.timeout(timeoutMs)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
   const res = await fetchImpl(`${base}/responses`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
+    ...jsonPost({
       model: cfg.model,
       instructions: '只用简洁中文总结搜索到的最新客观事实，不带客套话，控制在 400 字以内。',
       input: query,
       tools: [{ type: 'web_search' }],
       reasoning: { effort: 'low' },
-    }),
-    signal: combined,
+    }, { Authorization: `Bearer ${key}` }),
+    signal: requestSignal(timeoutMs, signal),
   })
   if (!res.ok) throw new Error(`Responses search HTTP ${res.status}`)
   const data = (await res.json()) as {
@@ -397,28 +242,17 @@ async function callResponsesSearch(
 
 export function registerWebTools(registry: InMemoryToolRegistry, cfg: WebSearchConfig = {}): void {
   const fetchImpl = cfg.fetchImpl ?? globalThis.fetch
-  const lookupImpl: DnsLookupFn = cfg.lookupImpl
-    ?? (async (hostname: string) => {
-      const res = await dnsLookup(hostname, { all: true, verbatim: true })
-      return res.map((r) => ({ address: r.address, family: r.family }))
-    })
+  const lookupImpl: DnsLookupFn = cfg.lookupImpl ?? ((host) => dnsLookup(host, { all: true, verbatim: true }))
+  const testFetch = cfg.fetchImpl && cfg.fetchImpl !== globalThis.fetch ? cfg.fetchImpl : null
   const maxFetchBytes = cfg.maxFetchBytes ?? MAX_WEB_FETCH_BYTES
   const timeoutMs = cfg.timeoutMs ?? 20_000
 
   if (cfg.mcp || cfg.responses) {
     registry.register({
       layer: 'explore',
-      spec: {
-        name: 'web_search',
-        description: '上网搜索实时信息（天气、新闻、百科、不认识的新词或梗）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: '搜索关键词' },
-          },
-          required: ['query'],
-        },
-      },
+      spec: toolSpec('web_search', '上网搜索实时信息（天气、新闻、百科、不认识的新词或梗）。', {
+        query: '搜索关键词',
+      }, ['query']),
       async execute(args, ctx) {
         const { query } = SearchArgsSchema.parse(args)
         let text = ''
@@ -447,106 +281,55 @@ export function registerWebTools(registry: InMemoryToolRegistry, cfg: WebSearchC
 
   registry.register({
     layer: 'explore',
-    spec: {
-      name: 'web_fetch',
-      description: '读取一个公开网页的正文内容（例如对方发来的链接）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          url: { type: 'string', description: '以 http:// 或 https:// 开头的公开网址' },
-        },
-        required: ['url'],
-      },
-    },
+    spec: toolSpec('web_fetch', '读取一个公开网页的正文内容（例如对方发来的链接）。', {
+      url: '以 http:// 或 https:// 开头的公开网址',
+    }, ['url']),
     async execute(args, ctx) {
       const { url } = FetchArgsSchema.parse(args)
       let currentUrl = url
-      let ctype = ''
-      let raw = ''
-
-      // 安全多跳重定向（最多 3 跳）：每一跳都重新校验公网 URL + DNS 解析 + IP 绑定，既支持短链/HTTPS 跳转又杜绝 302 打穿内网
       for (let hop = 0; hop <= MAX_WEB_REDIRECTS; hop++) {
-        if (!isSafePublicUrl(currentUrl)) {
-          return { output: '不能访问内网或非公开网址。', isError: true }
+        if (!isSafePublicUrl(currentUrl)) return { output: '不能访问内网或非公开网址。', isError: true }
+        const parsed = new URL(currentUrl)
+        // Only an explicitly injected test transport may skip DNS. Real sockets always pin the verified result.
+        const pinned = testFetch && !cfg.lookupImpl ? null : await resolveAndVerifyHost(parsed.hostname, lookupImpl)
+        if (!pinned && (!testFetch || cfg.lookupImpl)) {
+          return { output: '域名解析指向内网或非公开地址，已被拦截。', isError: true }
         }
-        const parsedUrl = new URL(currentUrl)
-
-        if (cfg.fetchImpl) {
-          if (cfg.lookupImpl) {
-            const pinned = await resolveAndVerifyHost(parsedUrl.hostname, cfg.lookupImpl)
-            if (!pinned) return { output: '域名解析指向内网或非公开地址，已被拦截。', isError: true }
-          }
-          const timeout = AbortSignal.timeout(timeoutMs)
-          const combined = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout
-          let res: Response
-          try {
-            res = await cfg.fetchImpl(currentUrl, {
-              headers: { 'User-Agent': 'ZySoulBot/0.1 (companion reader)' },
-              redirect: 'manual',
-              signal: combined,
-            })
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err)
-            return { output: `网页请求被拒绝或失败：${msg.slice(0, 120)}`, isError: true }
-          }
-          if (REDIRECT_STATUSES.has(res.status)) {
-            const loc = res.headers.get('location')
-            if (!loc || hop >= MAX_WEB_REDIRECTS) {
-              return { output: '网页重定向次数过多或目标无效。', isError: true }
-            }
-            try {
-              currentUrl = new URL(loc, currentUrl).toString()
-            } catch {
-              return { output: '网页重定向地址格式无效。', isError: true }
-            }
-            continue
-          }
-          if (!res.ok) {
-            return { output: `网页打开失败（HTTP ${res.status}）。`, isError: true }
-          }
-          ctype = res.headers.get('content-type') ?? ''
-          const bounded = await readStreamBounded(res, maxFetchBytes)
-          raw = bounded.text
-          break
-        } else {
-          const pinned = await resolveAndVerifyHost(parsedUrl.hostname, lookupImpl)
-          if (!pinned) {
-            return { output: '域名解析指向内网或非公开地址，已被拦截。', isError: true }
-          }
-          let fetched: { status: number; contentType: string; location: string | null; text: string; overflowed: boolean }
-          try {
-            fetched = await pinnedPublicHttpGet(currentUrl, pinned, maxFetchBytes, timeoutMs, ctx.signal)
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err)
-            return { output: `网页打开失败：${msg.slice(0, 120)}`, isError: true }
-          }
-          if (REDIRECT_STATUSES.has(fetched.status)) {
-            if (!fetched.location || hop >= MAX_WEB_REDIRECTS) {
-              return { output: '网页重定向次数过多或目标无效。', isError: true }
-            }
-            try {
-              currentUrl = new URL(fetched.location, currentUrl).toString()
-            } catch {
-              return { output: '网页重定向地址格式无效。', isError: true }
-            }
-            continue
-          }
-          if (fetched.status < 200 || fetched.status >= 300) {
-            return { output: `网页打开失败（HTTP ${fetched.status}）。`, isError: true }
-          }
-          ctype = fetched.contentType
-          raw = fetched.text
-          break
+        let reply: WebReply
+        try {
+          if (testFetch) reply = await fetchTestReply(testFetch, currentUrl, requestSignal(timeoutMs, ctx.signal))
+          else reply = await pinnedPublicHttpGet(parsed, pinned!, timeoutMs, ctx.signal)
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err)
+          return { output: `${testFetch ? '网页请求被拒绝或失败' : '网页打开失败'}：${reason.slice(0, 120)}`, isError: true }
         }
+        if (REDIRECT_STATUSES.has(reply.status)) {
+          reply.discard()
+          if (!reply.location || hop >= MAX_WEB_REDIRECTS) return { output: '网页重定向次数过多或目标无效。', isError: true }
+          try {
+            currentUrl = new URL(reply.location, currentUrl).toString()
+          } catch {
+            return { output: '网页重定向地址格式无效。', isError: true }
+          }
+          continue
+        }
+        if (reply.status < 200 || reply.status >= 300) {
+          reply.discard()
+          return { output: `网页打开失败（HTTP ${reply.status}）。`, isError: true }
+        }
+        let raw: string
+        try {
+          const { bytes } = await readBoundedBytes(reply.body, maxFetchBytes)
+          raw = bytes.toString('utf8')
+        } catch (error) {
+          if (testFetch) throw error
+          const reason = error instanceof Error ? error.message : String(error)
+          return { output: `网页打开失败：${reason.slice(0, 120)}`, isError: true }
+        }
+        const text = (reply.contentType.includes('html') ? stripHtmlToText(raw) : raw.trim()).slice(0, 2200)
+        return { output: text || '页面没有可读正文。', foldSummary: `读了网页 ${parsed.hostname}：${text.slice(0, 50)}` }
       }
-
-      const finalHost = new URL(currentUrl).hostname
-      const readable = ctype.includes('html') ? stripHtmlToText(raw) : raw.trim()
-      const clipped = readable.slice(0, 2200)
-      return {
-        output: clipped || '页面没有可读正文。',
-        foldSummary: `读了网页 ${finalHost}：${clipped.slice(0, 50)}`,
-      }
+      return { output: '网页重定向次数过多或目标无效。', isError: true }
     },
   })
 }

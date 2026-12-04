@@ -4,8 +4,9 @@
 import { z } from 'zod'
 import type { ActiveActivity, ChatModel, SoulStore } from '../../shared/ports.ts'
 import { timeHHMM } from '../../shared/time.ts'
-import { estimateCostCny } from '../agent/loop.ts'
-import type { PriceTable } from '../agent/loop.ts'
+import { completePrompt, parsePromptObject } from '../agent/model.ts'
+import type { PriceTable } from '../agent/model.ts'
+import { personaIdentity } from '../persona/pack.ts'
 
 export type AttentionDecision = 'now' | 'later' | 'ignore'
 
@@ -34,7 +35,7 @@ export function buildAttentionPrompt(inp: AttentionInput): { system: string; use
   const where = inp.isGroup
     ? (inp.isAtMe ? '群里有人直接叫了你的名字' : '群里有人说话')
     : '有人私聊给你发消息'
-  const system = `你就是${inp.personaName}。${inp.personaSummary}
+  const system = `${personaIdentity({ name: inp.personaName, identity: inp.personaSummary })}
 下面是此刻真实发生的情形。只根据你是谁、你手上的事和眼前这个人，决定现在怎么办。
 只输出严格 JSON：{"decision":"now|later|ignore","reason":"一句话"}
 - now：现在就放下手头的事回他
@@ -68,30 +69,19 @@ export async function decideAttention(
   if (!deps.model) return { decision: 'now', reason: 'no_model' }
   const prompt = buildAttentionPrompt(inp)
   try {
-    const res = await deps.model.complete({
-      messages: [
-        { role: 'system', content: prompt.system },
-        { role: 'user', content: prompt.user },
-      ],
-      reasoningEffort: 'low',
+    const content = await completePrompt(deps.model, deps.store, {
+      scene: 'attention',
+      system: prompt.system,
+      user: prompt.user,
       temperature: 0.2,
       signal,
+      priceTable: deps.priceTable,
     })
-    deps.store.recordTokens({
-      scene: 'attention',
-      model: res.model,
-      inputTokens: res.usage.inputTokens,
-      cachedTokens: res.usage.cachedTokens,
-      outputTokens: res.usage.outputTokens,
-      reasoningTokens: res.usage.reasoningTokens,
-      estCostCny: estimateCostCny(res.usage, deps.priceTable),
-    })
-    const m = res.content.match(/\{[\s\S]*\}/)
-    if (!m) {
-      deps.store.logTrace({ traceId: inp.traceId, event: 'attention_unparseable', level: 'warn', data: { raw: res.content.slice(0, 100) } })
+    const parsed = parsePromptObject(content, AttentionSchema)
+    if (!parsed) {
+      deps.store.logTrace({ traceId: inp.traceId, event: 'attention_unparseable', level: 'warn', data: { raw: content.slice(0, 100) } })
       return { decision: 'now', reason: 'unparseable' }
     }
-    const parsed = AttentionSchema.safeParse(JSON.parse(m[0]))
     if (!parsed.success) {
       deps.store.logTrace({ traceId: inp.traceId, event: 'attention_schema_fail', level: 'warn', data: { issues: parsed.error.issues.slice(0, 2) } })
       return { decision: 'now', reason: 'schema_fail' }

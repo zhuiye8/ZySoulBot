@@ -1,6 +1,9 @@
 // 原生 OpenAI 兼容 ChatModel 适配器（零重型 SDK）：支持 tools、reasoning_effort、视觉图片与 cached_tokens 精确统计。
-import { classifyHttp, parseRetryAfter, SoulError } from '../shared/errors.ts'
+import { SoulError } from '../shared/errors.ts'
 import { resolveEnvValue } from '../shared/time.ts'
+import { setTimeout as delay } from 'node:timers/promises'
+import { jsonPost, requestSignal } from '../transport/http.ts'
+import { httpError } from './http.ts'
 import type {
   ChatMessage,
   ChatModel,
@@ -108,24 +111,16 @@ export function createOpenAIChatModel(opts: OpenAIChatOptions): ChatModel {
 
       let lastErr: unknown
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        const timeout = AbortSignal.timeout(timeoutMs)
-        const signal = req.signal ? AbortSignal.any([req.signal, timeout]) : timeout
+        const signal = requestSignal(timeoutMs, req.signal)
         try {
           const res = await fetchImpl(`${base}/chat/completions`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify(payload),
+            ...jsonPost(payload, { Authorization: `Bearer ${apiKey}` }),
             signal,
           })
           if (!res.ok) {
-            const body = await res.text().catch(() => '')
-            const kind = classifyHttp(res.status, body)
-            const err = new SoulError(kind, `LLM HTTP ${res.status}: ${body.slice(0, 200)}`, parseRetryAfter(res.headers))
-            if ((kind === 'ratelimit' || kind === 'unavailable') && attempt < maxRetries) {
-              await new Promise((r) => setTimeout(r, err.retryAfterMs ?? 500 * (attempt + 1)))
+            const err = await httpError(res, 'LLM', 200, true)
+            if ((err.kind === 'ratelimit' || err.kind === 'unavailable') && attempt < maxRetries) {
+              await delay(err.retryAfterMs ?? 500 * (attempt + 1))
               lastErr = err
               continue
             }
@@ -181,7 +176,7 @@ export function createOpenAIChatModel(opts: OpenAIChatOptions): ChatModel {
           }
           lastErr = new SoulError('unavailable', `LLM fetch failed: ${(e as Error)?.message ?? String(e)}`)
           if (attempt < maxRetries) {
-            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+            await delay(400 * (attempt + 1))
             continue
           }
           throw lastErr

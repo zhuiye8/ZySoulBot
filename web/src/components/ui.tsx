@@ -160,6 +160,14 @@ export interface TabItem<T extends string> {
   icon?: React.ComponentType<{ className?: string }>
 }
 
+function navigateItems(key: string, index: number, count: number, previous: string, next: string) {
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  if (key === previous) return (index - 1 + count) % count
+  if (key === next) return (index + 1) % count
+  return -1
+}
+
 export function UnderlineTabs<T extends string>({
   items,
   value,
@@ -174,11 +182,7 @@ export function UnderlineTabs<T extends string>({
   const listRef = useRef<HTMLDivElement | null>(null)
 
   const handleKeyDown = (e: React.KeyboardEvent, idx: number) => {
-    let nextIdx = -1
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % items.length
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + items.length) % items.length
-    else if (e.key === 'Home') nextIdx = 0
-    else if (e.key === 'End') nextIdx = items.length - 1
+    const nextIdx = navigateItems(e.key, idx, items.length, 'ArrowLeft', 'ArrowRight')
     if (nextIdx >= 0) {
       e.preventDefault()
       onChange(items[nextIdx]!.id)
@@ -193,7 +197,6 @@ export function UnderlineTabs<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       className="flex items-center gap-1 border-b overflow-x-auto"
-      style={{ borderColor: 'var(--gray-6)' }}
     >
       {items.map((item, idx) => {
         const active = item.id === value
@@ -231,8 +234,7 @@ export function UnderlineTabs<T extends string>({
             {active && (
               <span
                 aria-hidden="true"
-                className="absolute left-2 right-2 bottom-0 h-[2px] rounded-full"
-                style={{ backgroundColor: 'var(--accent-9)' }}
+                className="absolute left-2 right-2 bottom-0 h-[2px] rounded-full bg-brand"
               />
             )}
           </button>
@@ -312,26 +314,14 @@ export function Select({
       }
       return
     }
-    if (e.key === 'Escape') {
+    const index = navigateItems(e.key, hiIdx, Math.max(1, options.length), 'ArrowUp', 'ArrowDown')
+    if (index >= 0) {
       e.preventDefault()
-      setOpen(false)
-      triggerRef.current?.focus()
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      setHiIdx((i) => (i + 1) % Math.max(1, options.length))
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      setHiIdx((i) => (i - 1 + options.length) % Math.max(1, options.length))
-    } else if (e.key === 'Home') {
-      e.preventDefault()
-      setHiIdx(0)
-    } else if (e.key === 'End') {
-      e.preventDefault()
-      setHiIdx(Math.max(0, options.length - 1))
-    } else if (e.key === 'Enter' || e.key === ' ') {
+      setHiIdx(index)
+    } else if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       const opt = options[hiIdx]
-      if (opt) onChange(opt.value)
+      if (e.key !== 'Escape' && opt) onChange(opt.value)
       setOpen(false)
       triggerRef.current?.focus()
     }
@@ -402,12 +392,12 @@ export function Select({
                 <div className="min-w-0 truncate">
                   <span className="truncate">{opt.label}</span>
                   {opt.sublabel && (
-                    <span className="ml-1.5 font-mono-num text-[11px]" style={{ color: 'var(--gray-11)' }}>
+                    <span className="ml-1.5 font-mono-num text-[11px] text-muted">
                       {opt.sublabel}
                     </span>
                   )}
                 </div>
-                {isSelected && <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-9)' }} aria-hidden="true" />}
+                {isSelected && <Check className="w-3.5 h-3.5 shrink-0 text-brand" aria-hidden="true" />}
               </li>
             )
           })}
@@ -572,15 +562,15 @@ export function AlertDialog({
           <h2 id={titleId} className="text-[17px] font-semibold tracking-tight">
             {title}
           </h2>
-          <div id={descId} className="text-[13px] leading-relaxed" style={{ color: 'var(--gray-11)' }}>
+          <div id={descId} className="text-[13px] leading-relaxed text-muted">
             {description}
           </div>
         </div>
 
         {confirmTextRequired && (
           <div className="space-y-1.5">
-            <label htmlFor={inputId} className="block text-[12px] font-medium" style={{ color: 'var(--gray-11)' }}>
-              输入 <code className="font-mono-num px-1 py-0.5 rounded" style={{ backgroundColor: 'var(--gray-3)', color: 'var(--gray-12)' }} translate="no">{confirmTextRequired}</code> 确认
+            <label htmlFor={inputId} className="form-label text-muted">
+              输入 <code className="font-mono-num px-1 py-0.5 rounded bg-wash text-ink" translate="no">{confirmTextRequired}</code> 确认
             </label>
             <input
               ref={inputRef}
@@ -604,7 +594,7 @@ export function AlertDialog({
               className="ui-input font-mono-num"
             />
             {inputErr && (
-              <p role="alert" aria-live="polite" className="text-[12px]" style={{ color: 'var(--danger-fg)' }}>
+              <p role="alert" aria-live="polite" className="text-[12px] text-danger-ink">
                 {inputErr}
               </p>
             )}
@@ -645,7 +635,7 @@ export function Disclosure({
   const panelId = useId()
 
   return (
-    <div className="border-b last:border-b-0" style={{ borderColor: 'var(--gray-6)' }}>
+    <div className="border-b last:border-b-0 border-hairline">
       <div className="flex items-center justify-between gap-3 py-3">
         <button
           type="button"
@@ -733,10 +723,10 @@ export function Dropzone({
           {uploading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Upload className="w-4 h-4" aria-hidden="true" />}
         </div>
         <div className="min-w-0 text-center sm:text-left">
-          <div className="text-[13px] font-medium" style={{ color: 'var(--gray-12)' }}>
+          <div className="text-[13px] font-medium text-ink">
             {uploading ? '正在上传并自动识别情绪标签…' : dragging ? '松手即可上传' : title}
           </div>
-          <div className="text-[12px] mt-0.5" style={{ color: 'var(--gray-11)' }}>{hint}</div>
+          <div className="text-[12px] mt-0.5 text-muted">{hint}</div>
         </div>
       </div>
       <span className="ui-btn ui-btn-secondary min-h-[32px] px-3 py-1.5 text-[12px] shrink-0 pointer-events-none">
@@ -787,7 +777,7 @@ export function Meter({
     <div className="space-y-1.5">
       <div className="flex items-center justify-between text-[12px]">
         <span style={{ color: 'var(--gray-11)' }}>{label}</span>
-        <span className="font-mono-num font-medium" style={{ color: 'var(--gray-12)' }}>
+        <span className="font-mono-num font-medium text-ink">
           {displayValue ?? value.toFixed(2)}
         </span>
       </div>
@@ -797,8 +787,7 @@ export function Meter({
         aria-valuenow={Math.round(value * 100) / 100}
         aria-valuemin={min}
         aria-valuemax={max}
-        className="h-1.5 rounded-full overflow-hidden"
-        style={{ backgroundColor: 'var(--gray-3)' }}
+        className="h-1.5 rounded-full overflow-hidden bg-wash"
       >
         <div
           className="h-full rounded-full"
@@ -828,14 +817,13 @@ export function EmptyState({
   return (
     <div className="py-12 px-4 flex flex-col items-center justify-center text-center gap-2.5">
       <div
-        className="w-10 h-10 rounded-[10px] border flex items-center justify-center"
-        style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--gray-6)', color: 'var(--gray-11)' }}
+        className="w-10 h-10 rounded-[10px] border flex items-center justify-center bg-inset text-muted"
       >
         <Icon className="w-4 h-4" aria-hidden="true" />
       </div>
       <div className="space-y-1 max-w-[42ch]">
-        <div className="text-[14px] font-medium" style={{ color: 'var(--gray-12)' }}>{title}</div>
-        <p className="text-[13px]" style={{ color: 'var(--gray-11)' }}>{description}</p>
+        <div className="text-[14px] font-medium text-ink">{title}</div>
+        <p className="text-[13px] text-muted">{description}</p>
       </div>
       {action && <div className="pt-1.5">{action}</div>}
     </div>
@@ -854,22 +842,40 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="ui-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-      style={{ borderColor: 'var(--danger-border)', backgroundColor: 'var(--danger-bg)' }}
+      className="ui-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-danger-border bg-danger-wash"
     >
       <div className="flex items-start gap-3 min-w-0">
-        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--danger-fg)' }} aria-hidden="true" />
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-danger-ink" aria-hidden="true" />
         <div className="min-w-0 space-y-0.5">
-          <div className="text-[14px] font-semibold" style={{ color: 'var(--danger-fg)' }}>{title}</div>
-          <p className="text-[13px] break-words" style={{ color: 'var(--danger-fg)' }}>
+          <div className="text-[14px] font-semibold text-danger-ink">{title}</div>
+          <p className="text-[13px] break-words text-danger-ink">
             {message}，请检查服务状态后重试。
           </p>
         </div>
       </div>
-      <Button variant="secondary" size="sm" onClick={onRetry} className="shrink-0">
+      <Button size="sm" onClick={onRetry} className="shrink-0">
         <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
         重新加载
       </Button>
+    </div>
+  )
+}
+
+export function SkeletonBars({ bars, className }: { bars: string[]; className: string }) {
+  return (
+    <div className={className}>
+      {bars.map((size, i) => <div key={i} className={`ui-skeleton ${size}`} />)}
+    </div>
+  )
+}
+
+export function MetricSkeleton({ compact = false }: { compact?: boolean }) {
+  const bars = compact ? ['h-3 w-24', 'h-7 w-20', 'h-3 w-28'] : ['h-3 w-20', 'h-7 w-16', 'h-3 w-28']
+  return (
+    <div className="ui-panel grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x">
+      {Array.from({ length: 4 }, (_, i) => (
+        <SkeletonBars key={i} bars={bars} className={compact ? 'p-5 space-y-2' : 'p-5 space-y-2.5'} />
+      ))}
     </div>
   )
 }

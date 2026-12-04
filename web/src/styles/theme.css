@@ -152,6 +152,25 @@
   --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-8);
 }
 
+@theme inline {
+  --color-hairline: var(--gray-6);
+  --color-muted: var(--gray-11);
+  --color-ink: var(--gray-12);
+  --color-subtle: var(--gray-10);
+  --color-inset: var(--surface-subtle);
+  --color-wash: var(--gray-3);
+  --color-panel: var(--surface);
+  --color-canvas: var(--canvas);
+  --color-accent-ink: var(--accent-11);
+  --color-brand: var(--accent-9);
+  --color-danger-ink: var(--danger-fg);
+  --color-warn-ink: var(--warn-fg);
+  --color-warn-wash: var(--warn-bg);
+  --color-warn-border: var(--warn-border);
+  --color-danger-border: var(--danger-border);
+  --color-danger-wash: var(--danger-bg);
+}
+
 /* Shared Design Tokens */
 :root {
   --font-sans: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
@@ -218,10 +237,23 @@
 }
 
 @layer components {
+  .panel-title {
+    @apply text-[15px] font-semibold;
+  }
+
+  .form-label {
+    @apply block text-[12px] font-medium;
+  }
+
+  .sidebar-choice {
+    @apply w-full text-left px-2.5 py-2 rounded-[8px] text-[13px];
+  }
+
   .font-voice {
     font-family: var(--font-voice);
   }
 
+  .sidebar-choice,
   .font-mono-num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -323,66 +355,24 @@
   }
 
   /* Form controls: >= 16px on mobile to prevent iOS auto-zoom, crisp 14px on sm+ */
-  .ui-input {
-    width: 100%;
+  .ui-input,
+  .ui-input-group {
     background-color: var(--surface);
-    color: var(--gray-12);
     border: 1px solid var(--gray-7);
     border-radius: var(--radius-md);
-    padding: 8px 12px;
-    font-size: 16px;
-    line-height: 1.45;
     transition: border-color 140ms ease, background-color 140ms ease;
   }
 
-  @media (min-width: 640px) {
-    .ui-input {
-      font-size: 14px;
-    }
-  }
-
-  .ui-input::placeholder {
-    color: var(--gray-9);
-  }
-
-  .ui-input:hover:not(:disabled) {
-    border-color: var(--gray-8);
-  }
-
-  .ui-input:focus-visible {
-    outline: none;
-    border-color: var(--accent-8);
-    box-shadow: 0 0 0 3px var(--accent-3);
-  }
-
-  .ui-input[aria-invalid="true"] {
-    border-color: var(--danger-solid);
-    box-shadow: 0 0 0 3px var(--danger-bg);
+  .ui-input {
+    width: 100%;
+    padding: 8px 12px;
   }
 
   .ui-input-group {
     display: flex;
     align-items: center;
     gap: 8px;
-    background-color: var(--surface);
-    border: 1px solid var(--gray-7);
-    border-radius: var(--radius-md);
     padding: 0 11px;
-    transition: border-color 140ms ease, background-color 140ms ease;
-  }
-
-  .ui-input-group:hover {
-    border-color: var(--gray-8);
-  }
-
-  .ui-input-group:focus-within {
-    border-color: var(--accent-8);
-    box-shadow: 0 0 0 3px var(--accent-3);
-  }
-
-  .ui-input-group[data-invalid="true"] {
-    border-color: var(--danger-solid);
-    box-shadow: 0 0 0 3px var(--danger-bg);
   }
 
   .ui-input-bare {
@@ -391,38 +381,66 @@
     background: transparent;
     border: 0;
     outline: none;
-    color: var(--gray-12);
     padding: 8px 0;
+  }
+
+  .ui-input,
+  .ui-input-bare {
+    color: var(--gray-12);
     font-size: 16px;
     line-height: 1.45;
   }
 
   @media (min-width: 640px) {
+    .ui-input,
     .ui-input-bare {
       font-size: 14px;
     }
   }
 
+  .ui-input::placeholder,
   .ui-input-bare::placeholder {
     color: var(--gray-9);
   }
 
+  .ui-input:hover:not(:disabled),
+  .ui-input-group:hover {
+    border-color: var(--gray-8);
+  }
+
+  .ui-input:focus-visible {
+    outline: none;
+  }
+
+  .ui-input:focus-visible,
+  .ui-input-group:focus-within {
+    border-color: var(--accent-8);
+    box-shadow: 0 0 0 3px var(--accent-3);
+  }
+
+  .ui-input[aria-invalid="true"],
+  .ui-input-group[data-invalid="true"] {
+    border-color: var(--danger-solid);
+    box-shadow: 0 0 0 3px var(--danger-bg);
+  }
+
   /* Origin-aware popovers & dialogs */
-  .ui-popover {
+  .ui-popover,
+  .ui-dialog {
     background-color: var(--surface-elevated);
     border: 1px solid var(--gray-6);
+    overscroll-behavior: contain;
+  }
+
+  .ui-popover {
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-md), var(--surface-highlight);
-    overscroll-behavior: contain;
     animation: uiPopoverIn 160ms var(--ease-out-quart) both;
   }
 
   .ui-dialog {
-    background-color: var(--surface-elevated);
-    border: 1px solid var(--gray-6);
     border-radius: var(--radius-xl);
     box-shadow: var(--shadow-lg), var(--surface-highlight);
-    overscroll-behavior: contain;
     animation: uiDialogIn 190ms var(--ease-out-quart) both;
   }
 

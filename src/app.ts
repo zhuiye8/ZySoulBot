@@ -23,7 +23,7 @@ import { StickerLibrary } from './storage/sticker-store.ts'
 import { CredentialStore } from './storage/credentials-store.ts'
 import { Soul } from './soul/index.ts'
 import { decideAttention } from './soul/conversation/attention.ts'
-import { decideGroupChime, decideShouldWait, GroupPresence } from './soul/conversation/group.ts'
+import { decideGroupChime, decideShouldWait, GroupPresence, type GroupImageRef } from './soul/conversation/group.ts'
 import { isApprovalGranted, isApprovalRejected } from './soul/governance/approval.ts'
 import { createOpenAIChatModel } from './llm/openai-chat.ts'
 import { createAsrAdapter } from './llm/asr.ts'
@@ -38,9 +38,11 @@ import { createOneBot11Transport } from './transport/onebot11/adapter.ts'
 import type { WsLike } from './transport/onebot11/adapter.ts'
 import { MessageBatcher } from './transport/onebot11/batcher.ts'
 import { fetchInboundImages } from './transport/onebot11/media.ts'
+import { readBoundedBytes } from './transport/http.ts'
 import { createRhythm } from './rhythm.ts'
 import type { RhythmHandle } from './rhythm.ts'
 import { createAdminApp, startAdminServer } from './admin/server.ts'
+import type { AdminBotContext } from './admin/context.ts'
 import type { AdminAppBundle, AdminServerHandle } from './admin/server.ts'
 
 export function accessAllowed(
@@ -53,19 +55,9 @@ export function accessAllowed(
   return cfg.users.length === 0 || cfg.users.includes(String(target.userId))
 }
 
-export interface BotRuntime {
-  config: BotConfig
-  botDir: string
-  personaDir: string
-  soul: Soul
+export interface BotRuntime extends Omit<AdminBotContext, 'reloadPersona' | 'runSerialized'> {
   store: SqliteSoulStore
-  diary: DiaryBook
-  credentials: CredentialStore
   groupPresence: GroupPresence
-  stickers: StickerLibrary | null
-  tts: TtsPort | null
-  singing: SingingPort | null
-  transport: TransportPort | null
 }
 
 export interface AppDeps {
@@ -96,24 +88,10 @@ export interface AppHandle {
 
 export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
   const clock = deps.clock ?? systemClock
-  const chatModel = deps.chatModelOverride ?? createOpenAIChatModel({
-    id: 'chat',
-    baseUrl: config.chatLlm.baseUrl,
-    apiKey: config.chatLlm.apiKey,
-    model: config.chatLlm.model,
-    timeoutMs: config.chatLlm.timeoutMs,
-    fetchImpl: deps.fetchImpl,
-  })
-  const auxModel = deps.auxModelOverride ?? (config.auxLlm
-    ? createOpenAIChatModel({
-      id: 'aux',
-      baseUrl: config.auxLlm.baseUrl,
-      apiKey: config.auxLlm.apiKey,
-      model: config.auxLlm.model,
-      timeoutMs: config.auxLlm.timeoutMs,
-      fetchImpl: deps.fetchImpl,
-    })
-    : chatModel)
+  const gateway = (id: string, cfg: ZysoulConfig['chatLlm']) =>
+    createOpenAIChatModel({ ...cfg, id, fetchImpl: deps.fetchImpl })
+  const chatModel = deps.chatModelOverride ?? gateway('chat', config.chatLlm)
+  const auxModel = deps.auxModelOverride ?? (config.auxLlm ? gateway('aux', config.auxLlm) : chatModel)
 
   const priceTable = {
     inputPerMillionCny: config.chatLlm.pricePerMillionInputCny ?? 1.0,
@@ -136,19 +114,27 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
     const store = new SqliteSoulStore(deps.inMemoryDb ? ':memory:' : join(botDir, 'soul.db'))
     const diary = new DiaryBook(botDir)
     const credentials = new CredentialStore(resolve(botCfg.proactivity.credentialsPath ?? join(botDir, 'credentials.json')))
-    const groupPresence = new GroupPresence({
-      enabled: botCfg.group.enabled,
-      judgeGapMs: botCfg.group.judgeGapMs,
-      minSinceBotSpoke: botCfg.group.minSinceBotSpoke,
-      minChars: botCfg.group.minChars,
-      chimeMin: botCfg.group.chimeMin,
-    })
+    const groupPresence = new GroupPresence(botCfg.group)
 
     let lastRequestedCred: string | null = null
 
     // 装配完整工具腰带：探索 + 生活 + 联网 + 隔离工作区/自造技能/凭证
     const tools = new InMemoryToolRegistry()
-    registerSelfExplorationTools(tools, { store, persona })
+    const soul = new Soul({
+      botId: botCfg.id,
+      persona,
+      store,
+      chatModel,
+      auxModel,
+      tools,
+      traits: botCfg.traits,
+      baselinePad: botCfg.baselinePad,
+      relationDefaultType: botCfg.relations.defaultType,
+      identityCall: botCfg.relations.identityCall,
+      clock,
+      priceTable,
+    })
+    registerSelfExplorationTools(tools, soul)
     registerSelfLifeTools(tools, { store, diary })
     registerWorkspaceTools(tools, {
       workspaceDir: join(botDir, 'workspace'),
@@ -170,21 +156,6 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
       })
     }
 
-    const soul = new Soul({
-      botId: botCfg.id,
-      persona,
-      store,
-      chatModel,
-      auxModel,
-      tools,
-      traits: botCfg.traits,
-      baselinePad: botCfg.baselinePad,
-      relationDefaultType: botCfg.relations.defaultType,
-      identityCall: botCfg.relations.identityCall,
-      clock,
-      priceTable,
-    })
-
     const ttsReady = botCfg.tts
       ? (botCfg.tts.provider === 'local' || Boolean(resolveEnvValue(botCfg.tts.apiKey)))
       : false
@@ -196,13 +167,7 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
       : null)
     const stickers: StickerLibrary | null = botCfg.stickers?.enabled === false
       ? null
-      : new StickerLibrary(resolve(botCfg.stickers?.dir ?? join(botDir, 'stickers')), {
-        cooldownTurns: botCfg.stickers?.cooldownTurns,
-        cooldownMs: botCfg.stickers?.cooldownMs,
-        recentK: botCfg.stickers?.recentK,
-        strangerThreshold: botCfg.stickers?.strangerThreshold,
-        random: deps.random,
-      })
+      : new StickerLibrary(resolve(botCfg.stickers?.dir ?? join(botDir, 'stickers')), { ...botCfg.stickers, random: deps.random })
 
     const asr: AsrPort | null = botCfg.asr && resolveEnvValue(botCfg.asr.apiKey)
       ? createAsrAdapter({ ...botCfg.asr, fetchImpl: deps.fetchImpl })
@@ -232,8 +197,9 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
         try {
           const res = await fetchImpl(r.url!, { signal: AbortSignal.timeout(20_000) })
           if (!res.ok) continue
-          const bytes = new Uint8Array(await res.arrayBuffer())
-          if (bytes.byteLength === 0 || bytes.byteLength > 10 * 1024 * 1024) continue
+          const maxBytes = 10 * 1024 * 1024
+          const { bytes, received } = await readBoundedBytes(res.body, maxBytes)
+          if (!received || received > maxBytes) continue
           const text = await asr.transcribe({ audio: bytes, filename: 'voice.mp3', mimeType: 'audio/mpeg' })
           if (text) parts.push(text)
         } catch (e) {
@@ -256,187 +222,156 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
       )
       store.logTrace({ traceId, event: 'approval_judged', level: 'info', data: { id: pending.id, verdict: verdict.verdict, conf: verdict.confidence } })
       if (isApprovalGranted(verdict)) {
-        soul.approvals.resolve(pending, 'approved', now)
-        const d = store.getDesire(pending.targetId)
-        if (d) {
-          const stamp = nowLocal(now)
-          d.stage = 'active'
-          d.blocker = null
-          d.approvedPlanVersion = (d.approvedPlanVersion ?? 0) + 1
-          d.rejectedUntil = undefined
-          d.progressNote = '管理员已经点头同意了'
-          d.lastProgressAt = stamp
-          d.updatedAt = stamp
-          store.upsertDesire(d)
-        }
+        soul.approvals.decide(pending, 'approved', now, '管理员已经点头同意了')
         return `刚才你提的请求「${pending.what}」，他答应了。`
       }
       if (isApprovalRejected(verdict)) {
-        soul.approvals.resolve(pending, 'rejected', now)
-        const d = store.getDesire(pending.targetId)
-        if (d) {
-          const stamp = nowLocal(now)
-          d.stage = 'active'
-          d.blocker = null
-          d.rejectedUntil = nowLocal(new Date(now.getTime() + 24 * 3_600_000))
-          d.progressNote = '这次他没答应，先搁置一段时间'
-          d.lastProgressAt = stamp
-          d.updatedAt = stamp
-          store.upsertDesire(d)
-        }
+        soul.approvals.decide(pending, 'rejected', now, '这次他没答应，先搁置一段时间')
         return `刚才你提的请求「${pending.what}」，他这次没答应。`
       }
       return undefined
     }
 
-    const runTurn = (
-      msg: IncomingMessage,
-      mergedText: string,
-      opts: { mentionUserId?: string | null; chimeApproved?: boolean; images?: ImagePart[]; unreadCount?: number } = {},
-    ): void => {
-      void queue.enqueue(botCfg.id, async () => {
-        const traceId = `tr_${randomUUID().slice(0, 10)}`
-        const now = clock.now()
-        try {
-          const heard = await transcribeVoice(msg, mergedText)
-          const isGroup = msg.messageType === 'group'
-
-          // 正在做事时的注意力/打断决策
-          const activeAct = soul.body.state(now).activity
-          if (activeAct && !opts.chimeApproved) {
-            const relFacts = soul.relations.renderRelationFacts({
-              userId: msg.userId,
-              displayName: msg.userName,
-              now,
-              sharedStories: soul.memory.sharedStories(msg.userId, 2),
-              lastContactIso: store.lastUserContactAt(msg.userId),
-            })
-            const verdict = await decideAttention(
-              { model: auxModel, store, priceTable },
-              {
-                traceId,
-                personaName: persona.name,
-                personaSummary: persona.summary || persona.identity.slice(0, 140),
-                activity: activeAct,
-                bodyFacts: soul.body.renderBodyFacts(now),
-                relationFacts: relFacts,
-                relationStage: soul.relations.get(msg.userId).stage,
-                message: heard,
-                unreadCount: opts.unreadCount ?? 1,
-                isGroup,
-                isAtMe: Boolean(msg.atMe),
-                now,
-              },
-            )
-            store.logTrace({ traceId, event: 'attention_decision', level: 'info', data: { decision: verdict.decision, activity: activeAct.id, reason: verdict.reason } })
-            if (verdict.decision !== 'now') {
-              store.appendMessage({
-                threadKey: msg.threadKey,
-                role: 'user',
-                userId: msg.userId,
-                userName: soul.relations.nameOf(msg.userId, msg.userName),
-                content: heard || '[图片]',
-                toolSummary: null,
-                mediaJson: null,
-                createdAt: nowLocal(now),
-              })
-              if (verdict.decision === 'later') {
-                store.addPendingReply({
-                  userId: msg.userId,
-                  userName: soul.relations.nameOf(msg.userId, msg.userName),
-                  threadKey: msg.threadKey,
-                  text: heard || '[图片]',
-                  createdAt: nowLocal(now),
-                })
-              }
-              return
-            }
-          }
-
-          // 私聊时先检查管理员是否在批悬着的那一条请求
-          const approvalNotice = !isGroup && heard
-            ? await checkAdminApproval(msg.userId, heard, now, traceId)
-            : undefined
-
-          const target: SendTarget = isGroup
-            ? { messageType: 'group', groupId: msg.groupId ?? undefined }
-            : { messageType: 'private', userId: msg.userId }
-
-          // P0-3：冻结会话内 tools 数组（统一 ['explore','express','create']），细粒度权限由执行层门控拦截，绝不动态删工具破 Prefix Cache
-          stickers?.tickRoute(msg.threadKey)
-          await soul.handleTurn({
-            mode: 'chat',
-            threadKey: msg.threadKey,
-            userId: msg.userId,
-            userName: msg.userName,
-            groupId: msg.groupId,
-            messageId: msg.messageId,
-            text: heard,
-            images: opts.images,
-            isGroup,
-            notice: approvalNotice,
-            toolLayers: ['explore', 'express', 'create'],
-            maxHistoryMessages: botCfg.budget.maxHistoryMessages,
-            compactDropCount: botCfg.budget.compactDropCount,
-            onReply: async (reply) => {
-              if (!transport) return
-              await transport.send(target, {
-                type: 'text',
-                text: reply,
-                mentionUserId: isGroup ? (opts.mentionUserId ?? null) : null,
-              })
-              if (isGroup) groupPresence.noteBotSpoke(msg.threadKey, msg.userId, clock.now().getTime())
-            },
-          })
-        } catch (e) {
-          store.logTrace({
-            traceId,
-            event: 'turn_error',
-            level: 'error',
-            data: { userId: msg.userId, error: (e as Error).message.slice(0, 200) },
-          })
-        }
+    const recordIncoming = (msg: IncomingMessage, content: string, now: Date): void => {
+      store.appendMessage({
+        threadKey: msg.threadKey,
+        role: 'user',
+        userId: msg.userId,
+        userName: soul.relations.nameOf(msg.userId, msg.userName),
+        content: content || '[图片]',
+        toolSummary: null,
+        mediaJson: null,
+        createdAt: nowLocal(now),
       })
     }
+    const loadImages = (urls: string[], onLoaded?: (url: string) => void) =>
+      fetchInboundImages(urls, { inboxDir, fetchImpl: deps.fetchImpl, onLoaded })
 
-    const observeGroup = (msg: IncomingMessage, mergedText: string): void => {
-      void queue.enqueue(botCfg.id, async () => {
-        const traceId = `grp_${randomUUID().slice(0, 8)}`
-        const now = clock.now()
-        try {
-          const gate = groupPresence.checkCheapGate(msg.threadKey, mergedText, { atMe: msg.atMe, nowMs: now.getTime() })
-          if (!gate.worthJudging) return
-          const recent = store.recentMessages(msg.threadKey, 10)
-            .map((m) => `${m.userName}: ${m.content}`)
-            .join('\n')
-          const speakerRel = soul.relations.get(msg.userId)
-          const verdict = await decideGroupChime(
+    const runTurn = async (
+      msg: IncomingMessage,
+      mergedText: string,
+      opts: {
+        mentionUserId?: string | null; chimeApproved?: boolean; images?: ImagePart[]; unreadCount?: number
+        groupMessages?: IncomingMessage[]; groupImageSources?: GroupImageRef[]
+      } = {},
+    ): Promise<void> => {
+      const traceId = `tr_${randomUUID().slice(0, 10)}`
+      const now = clock.now()
+      try {
+        const heard = opts.groupMessages ? mergedText : await transcribeVoice(msg, mergedText)
+        const isGroup = msg.messageType === 'group'
+
+        // 正在做事时的注意力/打断决策
+        const activeAct = soul.body.state(now).activity
+        if (activeAct && !opts.chimeApproved) {
+          const relFacts = soul.relations.renderRelationFacts({
+            userId: msg.userId,
+            displayName: msg.userName,
+            now,
+            sharedStories: soul.memory.sharedStories(msg.userId, 2, { isGroup }),
+            lastContactIso: store.lastUserContactAt(msg.userId),
+          })
+          const verdict = await decideAttention(
             { model: auxModel, store, priceTable },
             {
               traceId,
-              botName: persona.name,
-              recentText: recent,
-              currentText: mergedText,
-              speakerName: soul.relations.nameOf(msg.userId, msg.userName),
-              speakerId: msg.userId,
-              speakerStage: speakerRel.stage,
-              speakerStrained: soul.relations.isStrained(msg.userId),
-              sinceBotSpoke: gate.sinceBotSpoke,
-              activity: soul.body.state(now).activity,
+              personaName: soul.persona.name,
+              personaSummary: soul.persona.identity,
+              activity: activeAct,
+              bodyFacts: soul.body.renderBodyFacts(now),
+              relationFacts: relFacts,
+              relationStage: soul.relations.get(msg.userId).stage,
+              message: heard,
+              unreadCount: opts.unreadCount ?? 1,
+              isGroup,
+              isAtMe: Boolean(msg.atMe),
+              now,
             },
           )
-          if (!verdict || verdict.speak < botCfg.group.chimeMin) {
-            store.logTrace({ traceId, event: 'group_chime_skip', level: 'info', data: { speak: verdict?.speak ?? null, kind: verdict?.kind ?? null } })
+          store.logTrace({ traceId, event: 'attention_decision', level: 'info', data: { decision: verdict.decision, activity: activeAct.id, reason: verdict.reason } })
+          if (verdict.decision !== 'now') {
+            if (opts.groupMessages) {
+              for (const entry of opts.groupMessages) recordIncoming(entry, entry.text, now)
+            } else recordIncoming(msg, heard, now)
+            if (verdict.decision === 'later') {
+              store.addPendingReply({
+                userId: msg.userId,
+                userName: soul.relations.nameOf(msg.userId, msg.userName),
+                threadKey: msg.threadKey,
+                text: heard || '[图片]',
+                createdAt: nowLocal(now),
+              })
+            }
             return
           }
-          store.logTrace({ traceId, event: 'group_chime', level: 'info', data: { speak: verdict.speak, kind: verdict.kind } })
-          const urls = groupPresence.takeRecentImages(msg.threadKey, now.getTime())
-          const imgs = urls.length ? await fetchInboundImages(urls, { inboxDir, fetchImpl: deps.fetchImpl }) : []
-          runTurn(msg, mergedText, { mentionUserId: verdict.mentionUserId, chimeApproved: true, images: imgs })
-        } catch (e) {
-          store.logTrace({ traceId, event: 'group_observe_error', level: 'warn', data: { error: (e as Error).message.slice(0, 160) } })
         }
+
+        // 私聊时先检查管理员是否在批悬着的那一条请求
+        const approvalNotice = !isGroup && heard
+          ? await checkAdminApproval(msg.userId, heard, now, traceId)
+          : undefined
+
+        const target: SendTarget = isGroup
+          ? { messageType: 'group', groupId: msg.groupId ?? undefined }
+          : { messageType: 'private', userId: msg.userId }
+
+        // P0-3：冻结会话内 tools 数组（统一 ['explore','express','create']），细粒度权限由执行层门控拦截，绝不动态删工具破 Prefix Cache
+        stickers?.tickRoute(msg.threadKey)
+        await soul.handleTurn({
+          mode: 'chat',
+          threadKey: msg.threadKey,
+          userId: msg.userId,
+          userName: msg.userName,
+          groupId: msg.groupId,
+          messageId: msg.messageId,
+          text: heard,
+          images: opts.images,
+          groupMessages: opts.groupMessages,
+          groupImageSources: opts.groupImageSources,
+          isGroup,
+          notice: approvalNotice,
+          toolLayers: ['explore', 'express', 'create'],
+          maxHistoryMessages: botCfg.budget.maxHistoryMessages,
+          compactDropCount: botCfg.budget.compactDropCount,
+          onReply: async (reply) => {
+            if (!transport) throw new Error('OneBot transport unavailable')
+            await transport.send(target, {
+              type: 'text',
+              text: reply,
+              mentionUserId: isGroup ? (opts.mentionUserId ?? null) : null,
+            })
+            if (isGroup) groupPresence.noteBotSpoke(msg.threadKey, msg.userId, clock.now().getTime())
+          },
+        })
+      } catch (e) {
+        store.logTrace({
+          traceId,
+          event: 'turn_error',
+          level: 'error',
+          data: { userId: msg.userId, error: (e as Error).message.slice(0, 200) },
+        })
+      }
+    }
+
+    const judgeGroupBatch = async (focus: IncomingMessage, text: string, otherSpeakers: IncomingMessage[], now: Date) => {
+      const traceId = `grp_${randomUUID().slice(0, 8)}`
+      const gate = groupPresence.checkCheapGate(focus.threadKey, text, { nowMs: now.getTime() })
+      if (!gate.worthJudging) return null
+      const recent = store.recentMessages(focus.threadKey, 10).map((m) => `${m.userName}: ${m.content}`)
+      for (const m of otherSpeakers) recent.push(`${soul.relations.nameOf(m.userId, m.userName)}: ${m.text || '[图片]'}`)
+      const verdict = await decideGroupChime({ model: auxModel, store, priceTable }, {
+        traceId, botName: soul.persona.name, recentText: recent.join('\n'), currentText: text,
+        speakerName: soul.relations.nameOf(focus.userId, focus.userName),
+        speakerId: focus.userId, speakerStage: soul.relations.get(focus.userId).stage,
+        speakerStrained: soul.relations.isStrained(focus.userId),
+        sinceBotSpoke: gate.sinceBotSpoke, activity: soul.body.state(now).activity,
       })
+      const speak = verdict && verdict.speak >= botCfg.group.chimeMin
+      store.logTrace({
+        traceId, event: speak ? 'group_chime' : 'group_chime_skip', level: 'info',
+        data: { speak: verdict?.speak ?? null, kind: verdict?.kind ?? null },
+      })
+      return speak ? verdict : null
     }
 
     const privateBatcher = new MessageBatcher<IncomingMessage>({
@@ -446,8 +381,9 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
         const last = items[items.length - 1]!
         const urls = [...new Set(items.flatMap((i) => i.images ?? []))]
         const text = items.map((i) => i.text).filter(Boolean).join('\n')
-        void (urls.length ? fetchInboundImages(urls, { inboxDir, fetchImpl: deps.fetchImpl }) : Promise.resolve([]))
-          .then((imgs) => runTurn(last, text, { images: imgs, unreadCount: items.length }))
+        void queue.enqueue(botCfg.id, async () => {
+          await runTurn(last, text, { images: await loadImages(urls), unreadCount: items.length })
+        })
       },
     })
 
@@ -463,44 +399,43 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
         return decideShouldWait({ model: auxModel, store, priceTable }, { recent, pending })
       },
       onFlush: (key, items) => {
-        const last = items[items.length - 1]!
-        const atMe = items.some((i) => i.atMe)
-        const inFollow = items.some((i) => groupPresence.inFollowUp(key, i.userId, clock.now().getTime()))
-        const batchUrls = [...new Set([...items.flatMap((i) => i.images ?? []), ...groupPresence.takeRecentImages(key, clock.now().getTime())])]
+        void queue.enqueue(botCfg.id, async () => {
+          const now = clock.now()
+          const addressed = items.findLast((m) => m.atMe)
+            ?? items.findLast((m) => groupPresence.inFollowUp(key, m.userId, now.getTime()))
+          const focus = addressed ?? items[items.length - 1]!
+          const observing = !addressed && !botCfg.group.ambient
+          const own = (m: IncomingMessage) => m.userId === focus.userId
+          const joinText = (messages: IncomingMessage[]) => messages.map((m) => m.text).filter(Boolean).join('\n')
+          const attached = items.flatMap((m) => (m.images ?? []).map((url) => ({ url, userId: m.userId, userName: m.userName })))
+          let mentionUserId: string | null = null
+          if (observing) {
+            const ownText = joinText(items.filter(own))
+            const verdict = ownText && await judgeGroupBatch(focus, ownText, items.filter((m) => !own(m)), now)
+            if (!verdict) {
+              groupPresence.noteImageBatch(key, attached, now.getTime())
+              for (const m of items) recordIncoming(m, m.text, now)
+              return
+            }
+            mentionUserId = verdict.mentionUserId
+          }
 
-        if (atMe || inFollow || botCfg.group.ambient) {
-          for (const it of items.slice(0, -1)) {
-            store.appendMessage({
-              threadKey: key,
-              role: 'user',
-              userId: it.userId,
-              userName: soul.relations.nameOf(it.userId, it.userName),
-              content: it.text || '[图片]',
-              toolSummary: null,
-              mediaJson: null,
-              createdAt: nowLocal(clock.now()),
-            })
+          const groupMessages: IncomingMessage[] = []
+          for (const m of items) groupMessages.push({ ...m, text: await transcribeVoice(m, m.text) })
+          const focusedMessages = groupMessages.filter(own)
+          const sources = new Map<string, GroupImageRef>()
+          for (const ref of [...attached, ...groupPresence.takeImageBatch(key, now.getTime())]) {
+            if (!sources.has(ref.url)) sources.set(ref.url, ref)
           }
-          const withSpeaker = items.filter((i) => i.text).map((i) => `${soul.relations.nameOf(i.userId, i.userName)}: ${i.text}`).join('\n')
-          void (batchUrls.length ? fetchInboundImages(batchUrls, { inboxDir, fetchImpl: deps.fetchImpl }) : Promise.resolve([]))
-            .then((imgs) => runTurn(last, withSpeaker, { images: imgs, unreadCount: items.length }))
-        } else {
-          for (const it of items) {
-            if (it.images?.length) groupPresence.noteGroupImages(key, it.images, clock.now().getTime())
-            store.appendMessage({
-              threadKey: key,
-              role: 'user',
-              userId: it.userId,
-              userName: soul.relations.nameOf(it.userId, it.userName),
-              content: it.text || '[图片]',
-              toolSummary: null,
-              mediaJson: null,
-              createdAt: nowLocal(clock.now()),
-            })
-          }
-          const merged = items.map((i) => i.text).filter(Boolean).join('\n')
-          if (merged) observeGroup(last, merged)
-        }
+          const groupImageSources: GroupImageRef[] = []
+          const images = await loadImages([...sources.keys()], (url) => groupImageSources.push(sources.get(url)!))
+          await runTurn(focus, joinText(focusedMessages), {
+            mentionUserId, chimeApproved: observing, groupMessages, groupImageSources,
+            images, unreadCount: focusedMessages.length,
+          })
+        }).catch((error: unknown) => {
+          store.logTrace({ traceId: 'group_batch', event: 'group_observe_error', level: 'warn', data: { error: String(error).slice(0, 160) } })
+        })
       },
     })
 
@@ -550,12 +485,7 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
     }
     bots.push(runtime)
     rhythmBots.push({
-      config: botCfg,
-      soul,
-      diary,
-      credentials,
-      transport,
-      singing,
+      ...runtime,
       songsDir: join(botDir, 'media', 'songs'),
       fetchImpl: deps.fetchImpl,
       adminPublicUrl,
@@ -580,16 +510,7 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
     ?? resolve(bots[0]?.botDir ? join(bots[0].botDir, '..', 'admin-auth.json') : join(process.cwd(), 'data', 'admin-auth.json'))
 
   const toAdminBot = (b: BotRuntime) => ({
-    config: b.config,
-    botDir: b.botDir,
-    personaDir: b.personaDir,
-    soul: b.soul,
-    diary: b.diary,
-    credentials: b.credentials,
-    stickers: b.stickers,
-    tts: b.tts,
-    singing: b.singing,
-    transport: b.transport,
+    ...b,
     reloadPersona: () => {
       b.soul.persona = loadPersonaPack(b.personaDir)
     },

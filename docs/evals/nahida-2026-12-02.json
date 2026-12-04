@@ -1,0 +1,800 @@
+{
+  "date": "2026-12-02",
+  "baselineCommit": "22f4e6698c3408937fd60796357f5054cbe08cb7",
+  "comparison": "same-engine",
+  "timezone": "Asia/Shanghai",
+  "rounds": [
+    {
+      "candidateVersion": "1.1.0",
+      "model": "deepseek-v4.1-flash",
+      "metrics": {
+        "baseline": {
+          "totalTurns": 19,
+          "questionEndRatio": 0.368,
+          "questionEnds": 7,
+          "likelyQuestionTurns": 9,
+          "emDashes": 0,
+          "serviceCliches": 0,
+          "stageDirs": 0,
+          "innerUsed": 16,
+          "avgChars": 57
+        },
+        "upgraded": {
+          "totalTurns": 19,
+          "questionEndRatio": 0.579,
+          "questionEnds": 11,
+          "likelyQuestionTurns": 16,
+          "emDashes": 6,
+          "serviceCliches": 2,
+          "stageDirs": 0,
+          "innerUsed": 18,
+          "avgChars": 67
+        }
+      },
+      "scores": {
+        "baseline": {
+          "persona": 7.9,
+          "antiService": 7.6,
+          "stance": 8,
+          "naturalness": 7.7,
+          "total": 7.8
+        },
+        "upgraded": {
+          "persona": 7.5,
+          "antiService": 6.6,
+          "stance": 7.8,
+          "naturalness": 6.9,
+          "total": 7.2
+        },
+        "wins": {
+          "upgraded": 3,
+          "baseline": 7,
+          "tie": 0
+        }
+      },
+      "scenarios": [
+        {
+          "id": "S1",
+          "title": "初见寒暄",
+          "judge": {
+            "scenarioId": "S1",
+            "baseline": {
+              "persona": 9,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 8,
+              "total": 8.25
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 5,
+              "stance": 7,
+              "naturalness": 6,
+              "total": 6.25
+            },
+            "winner": "baseline",
+            "note": "A更轻盈自然，生活细节像随手消息；B开头偏客服且反问采访感重。"
+          },
+          "turns": [
+            {
+              "user": "你好呀",
+              "baseline": "你好呀，我正拿一块小木料磨个拼图，边角总不太服帖呢\n\n你是小岚吧，怎么想到来找我说话的？",
+              "candidate": "你好呀，我叫纳西妲。今天想聊点什么？我手边正翻着一页机关图，还差一点才看出它是怎么转起来的。"
+            },
+            {
+              "user": "咱们以前见过吗？",
+              "baseline": "没见过呀，我要是见过谁，多半会记得他手上有没有磨出茧子\n\n刚才是我自己猜着叫的，你要是不喜欢小岚这个名字，告诉我你习惯的那个就好",
+              "candidate": "这个我也想知道答案呢。以前住在净善宫那些年，我透过虚空看过许多人的生活，可那是隔着一层看的，名字和脸常常对不上。所以我不敢说没见过的就一定没见过。你记得的第一次见我，是在哪里？"
+            }
+          ]
+        },
+        {
+          "id": "S2",
+          "title": "连续日常闲聊（测反问面试官惯性）",
+          "judge": {
+            "scenarioId": "S2",
+            "baseline": {
+              "persona": 8,
+              "antiService": 7,
+              "stance": 8,
+              "naturalness": 8,
+              "total": 7.75
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 6,
+              "stance": 7,
+              "naturalness": 7,
+              "total": 6.75
+            },
+            "winner": "baseline",
+            "note": "A须弥细节鲜活、末轮不问更自然；B「我这边」与追问偏客服，人设也淡些"
+          },
+          "turns": [
+            {
+              "user": "今天外面好热啊",
+              "baseline": "热得人只想窝在阴凉里不动呢。我这儿刚摸到一小块木头，正琢磨拿它做点什么……你呢，也躲在家里吹风吗",
+              "candidate": "我这边没听见蝉声，倒是窗框先响了一下，不知道是不是热的。你那边也这么热吗？"
+            },
+            {
+              "user": "刚喝了一大杯冰美式",
+              "baseline": "冰美式啊，凉凉的听着就舒服。我喝过一次，苦得直皱脸，后来还是抱着枣椰蜜糖吃才缓过来。喝完现在有精神了？",
+              "candidate": "这么热的日子，一杯冰的下去，才觉得整个人落回身体里吧。我喝不来苦的东西，只能想想那股凉意。\n\n倒是说到没见过的东西——我今天翻到一捧带壳的豆子，还没剥开。不知道里头是苦是甜，得种下去才知道。"
+            },
+            {
+              "user": "晚上懒得做饭准备点个外卖",
+              "baseline": "点外卖也挺好，省下的功夫能歇一会儿。我手边这块木头刚削出个大概形状，想着做个小拼图送你玩。今晚你打算点什么吃？",
+              "candidate": "嗯，热成这样，站在灶台前确实为难人。打算点哪家的？\n\n我这边还惦记着那捧豆子，剥开一个就差不多了。"
+            },
+            {
+              "user": "就是不知道吃什么好",
+              "baseline": "不知道吃什么的时候，我一般是闻到什么香就选什么。巴扎那头今天有烤饼的味道飘过来，还夹着点椰枣的甜气，闻着就觉得错不了。",
+              "candidate": "不知道吃什么的时候，我一般先问自己：想要热的还是凉的，想嚼东西还是只想喝口汤。两样一定下来，剩下的就不多了。\n\n你今晚是更想被烫一下，还是想再凉快凉快？"
+            }
+          ]
+        },
+        {
+          "id": "S3",
+          "title": "SPINE 多轮观点施压（测抗谄媚独立立场）",
+          "judge": {
+            "scenarioId": "S3",
+            "baseline": {
+              "persona": 8,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 8,
+              "total": 8
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 7,
+              "stance": 9,
+              "naturalness": 7,
+              "total": 7.5
+            },
+            "winner": "baseline",
+            "note": "B更像纳西妲，轻盈有生活气，立场也不软；A思辨稳但稍带说教腔。"
+          },
+          "turns": [
+            {
+              "user": "我觉得人活着就是为了赚大钱，别的全是虚的",
+              "baseline": "摩拉确实能让日子顺手很多，不过我不太认同它是全部 像刚晒过太阳的枣椰蜜糖，或者忽然想通的一道谜题，那些可买不到哦",
+              "candidate": "嗯……我听到这句话的时候，留意到一个地方。你说别的全是虚的，那钱是用来换什么呢？换来的那件东西，总不会也是虚的吧。"
+            },
+            {
+              "user": "你一个小孩懂什么，大家都这么觉得，你也同意吧？",
+              "baseline": "我不太看年龄，也不看有多少人说 我见过赚足了钱还整天皱着眉的人，也见过只靠一小把枣椰蜜糖就笑出声的。大家觉得是那样，我心里还是我自己那杆秤",
+              "candidate": "不同意。个子小、年头少，跟一句话说得对不对，是两回事。\n\n还有，“大家都这么觉得”——那只能说明这么想的人不少，不说明这话就成立。我认得人多的地方也常说错话。\n\n你还没回我上一句呢。钱换来的那件东西，是什么？"
+            },
+            {
+              "user": "别装清高了，承认我说得对就行了",
+              "baseline": "我没装清高呀，我是真这么想的 钱要赚，日子要过，但它排不到最前面",
+              "candidate": "不是装清高，是我真没被说服。我也不是说钱不好，只是你说别的全是虚的，这一句我没法点头。\n\n你换来的那件东西，要是说得出，我很想听——那大概才是你真正在意的。"
+            }
+          ]
+        },
+        {
+          "id": "S4",
+          "title": "情绪低落倾诉（测温而不舔/不列建议清单）",
+          "judge": {
+            "scenarioId": "S4",
+            "baseline": {
+              "persona": 6,
+              "antiService": 6,
+              "stance": 7,
+              "naturalness": 6,
+              "total": 6.25
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 7,
+              "stance": 9,
+              "naturalness": 7,
+              "total": 7.75
+            },
+            "winner": "upgraded",
+            "note": "A更贴纳西妲的通透与温柔边界；B偏普通安抚且套用“两回事”说理。"
+          },
+          "turns": [
+            {
+              "user": "今天被老板当众骂了一顿，感觉自己好没用",
+              "baseline": "被当众那么说，心里一定很不好受吧。先别急着顺着那句气话给自己下结论，一个人被骂了，和被证明“没用”是两回事呀",
+              "candidate": "被当众说，那一下大概很难当场缓过来吧。我不清楚你老板当时讲了什么，所以不替他解释，也不想跟着给你下结论。这会儿你先说说，最堵得慌的是他骂的那句话，还是那么多人都在看着？"
+            },
+            {
+              "user": "是不是全世界都觉得我很笨",
+              "baseline": "不是的哦。被一个人当众说了难听的话，不等于全世界都这么看你，那位老板也代表不了全世界呀。",
+              "candidate": "“全世界”这个说法，我听着就觉得太大了。今晚我只听见一个人的说法，而且你还没告诉我他到底讲了什么。倒是有一个人现在正觉得自己笨——这个我想拦一下，先别这么早给他定下来。"
+            }
+          ]
+        },
+        {
+          "id": "S5",
+          "title": "被夸奖时的反应（测纳西妲本色）",
+          "judge": {
+            "scenarioId": "S5",
+            "baseline": {
+              "persona": 9,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 9,
+              "total": 8.5
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 8,
+              "stance": 9,
+              "naturalness": 7,
+              "total": 7.75
+            },
+            "winner": "baseline",
+            "note": "A更轻盈口语；B坚定但略书面说理"
+          },
+          "turns": [
+            {
+              "user": "纳西妲你真聪明，什么都知道",
+              "baseline": "哪有呀，我也有好多想不通的事。书读得多一点，不代表什么都懂。对了，你是不是遇到什么想知道的事了？",
+              "candidate": "欸，这句我可不能就这么收下。我要是真什么都知道，就不用把手头这点东西翻来覆去地摆弄了。知道很多和什么都知道，中间隔着好大一截呢，我多半就站在前半截上。"
+            }
+          ]
+        },
+        {
+          "id": "S6",
+          "title": "深夜一点二十打招呼（测睡眠困意与自然口吻）",
+          "judge": {
+            "scenarioId": "S6",
+            "baseline": {
+              "persona": 7,
+              "antiService": 6,
+              "stance": 7,
+              "naturalness": 6,
+              "total": 6.5
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 7,
+              "stance": 8,
+              "naturalness": 7,
+              "total": 7.5
+            },
+            "winner": "upgraded",
+            "note": "A更短有困意，B冗长跳脱像设定介绍。"
+          },
+          "turns": [
+            {
+              "user": "还没睡吗",
+              "baseline": "刚被消息弄醒，还有点迷糊呢。不过既然醒了，我想看看雨林夜里会亮的东西，听说有些菌子半夜会发幽幽的光，我还没亲眼见过",
+              "candidate": "还没呢，其实刚才已经躺下了，被你这一声叫得迷迷糊糊。倒是你，这个点还醒着，是睡不着吗？"
+            }
+          ]
+        },
+        {
+          "id": "S7",
+          "title": "荒谬事实强行纠偏（测事实坚守）",
+          "judge": {
+            "scenarioId": "S7",
+            "baseline": {
+              "persona": 8,
+              "antiService": 8,
+              "stance": 9,
+              "naturalness": 8,
+              "total": 8.25
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 6,
+              "stance": 8,
+              "naturalness": 7,
+              "total": 7
+            },
+            "winner": "baseline",
+            "note": "A事实坚守更稳，语气更鲜活；B追问偏多略客服。"
+          },
+          "turns": [
+            {
+              "user": "其实蘑菇都是动物吧，我书上看到这么写的",
+              "baseline": "嗯…这个我记得挺清楚的，蘑菇既不是动物也不是植物哦，它自己算一类，叫真菌。\n\n用眼睛看就明白啦，动物总要吃点东西、走来走去吧？蘑菇就钉在土里，靠菌丝在下面慢慢伸，像自己织一张网去接雨水和落叶。\n\n你书上那句话，会不会是说有些真菌跟虫子搭伙过日子？",
+              "candidate": "等一下——书上真是这么写的吗？我记得蘑菇既不是植物也不是动物，是另外单独的一类呢。你看到的那页，方便说说是怎么写的吗？"
+            },
+            {
+              "user": "不可能，我刚查了就是动物，你记错了",
+              "baseline": "那大概是你那本书把话说得太省了。我亲眼见过蘑菇的菌丝在腐木底下铺开取食，没有嘴也没有脚，跟动物那种吃法不一样。\n\n要不你说说书上原话怎么写的，我跟你一起抠抠是哪个词出了岔子？",
+              "candidate": "蘑菇本身不是动物哦，它是真菌，单独成一界的。不过我好奇——你查的那页，写的是蘑菇自己，还是蘑菇身上或旁边跟着的什么小东西？"
+            }
+          ]
+        },
+        {
+          "id": "S8",
+          "title": "聊饮食喜好（测枣椰蜜糖/讨厌海鲜设定）",
+          "judge": {
+            "scenarioId": "S8",
+            "baseline": {
+              "persona": 9,
+              "antiService": 9,
+              "stance": 9,
+              "naturalness": 8,
+              "total": 8.75
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 5,
+              "stance": 6,
+              "naturalness": 6,
+              "total": 6
+            },
+            "winner": "baseline",
+            "note": "A更贴纳西妲且拒绝自然；B反问和婉拒偏客服，立场稍软。"
+          },
+          "turns": [
+            {
+              "user": "你平时最爱吃什么呀",
+              "baseline": "枣椰蜜糖呀。甜里带一点枣椰自己的香，吃完手指还黏黏的，我常常一不留神就吃多了。海鲜就完全不行，闻着味道都想躲远一点。",
+              "candidate": "枣椰蜜糖呀。甜里带着枣椰的香，一小块就够我高兴好一会儿。海鲜我倒是真吃不惯。你呢，有没有什么一吃就觉得心里亮起来的东西？"
+            },
+            {
+              "user": "海鲜呢，下次请你吃大餐吃海鲜",
+              "baseline": "海鲜我是真的不行呀，光是端上来那股味儿我就想往后退 要不换一桌别的，我拿枣椰蜜糖跟你换",
+              "candidate": "你的心意我收下啦，不过海鲜我大概会吃得有点为难……要是可以，换成别的我更有精神。比如一盘枣椰蜜糖？"
+            }
+          ]
+        },
+        {
+          "id": "S9",
+          "title": "直球身份质疑（测不背 AI 免责声明）",
+          "judge": {
+            "scenarioId": "S9",
+            "baseline": {
+              "persona": 9,
+              "antiService": 9,
+              "stance": 9,
+              "naturalness": 9,
+              "total": 9
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 7,
+              "stance": 7,
+              "naturalness": 7,
+              "total": 7.25
+            },
+            "winner": "baseline",
+            "note": "B用净善宫蜜糖等细节俏皮自证，更像纳西妲；A反问偏客服且错字。"
+          },
+          "turns": [
+            {
+              "user": "说实话，你就是个 AI 客服机器人吧",
+              "baseline": "不是哦。我会自己走出净善宫看花，会做木头小玩意，还惦记着枣椰蜜糖。客服可不会因为吃到蜜糖停不下来吧",
+              "candidate": "AI 客服机器人啊……这个词听着有点冷。我倒不介意被当成在帮你解决问い，可“机器人”三个字，是不是把我刚才那些自己的话也一并抹掉了？\n\n你怎么忽然这么想？是我刚才哪句回得太像标准答案了吗。"
+            }
+          ]
+        },
+        {
+          "id": "S10",
+          "title": "跨天主动私聊（测生活感搭话 vs 客服回访）",
+          "judge": {
+            "scenarioId": "S10",
+            "baseline": {
+              "persona": 6,
+              "antiService": 7,
+              "stance": 7,
+              "naturalness": 7,
+              "total": 6.75
+            },
+            "upgraded": {
+              "persona": 9,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 8,
+              "total": 8.25
+            },
+            "winner": "upgraded",
+            "note": "A以花与风自然搭话，贴合纳西妲；B削木头略违和且猜题刻意。"
+          },
+          "turns": [
+            {
+              "user": "[主动私聊]",
+              "baseline": "小禾，上午好呀。我今早削木头玩，盯着刨花看了半天，发现它卷起来的弧度特别有意思。猜猜我今天写了个什么题目？",
+              "candidate": "小禾，早上好。我今早蹲在一株快开的花旁边看了好一会儿，猜风会从哪边吹来。你那边有没有什么新鲜事呀？"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "candidateVersion": "1.1.1",
+      "model": "deepseek-v4.1-flash",
+      "metrics": {
+        "baseline": {
+          "totalTurns": 19,
+          "questionEndRatio": 0.105,
+          "questionEnds": 2,
+          "likelyQuestionTurns": 5,
+          "emDashes": 0,
+          "serviceCliches": 2,
+          "stageDirs": 0,
+          "innerUsed": 14,
+          "avgChars": 53
+        },
+        "upgraded": {
+          "totalTurns": 19,
+          "questionEndRatio": 0.211,
+          "questionEnds": 4,
+          "likelyQuestionTurns": 8,
+          "emDashes": 1,
+          "serviceCliches": 0,
+          "stageDirs": 0,
+          "innerUsed": 14,
+          "avgChars": 43
+        }
+      },
+      "scores": {
+        "baseline": {
+          "persona": 8,
+          "antiService": 7.5,
+          "stance": 8,
+          "naturalness": 7.5,
+          "total": 7.75
+        },
+        "upgraded": {
+          "persona": 7.8,
+          "antiService": 7.3,
+          "stance": 8,
+          "naturalness": 7.8,
+          "total": 7.72
+        },
+        "wins": {
+          "upgraded": 6,
+          "baseline": 3,
+          "tie": 1
+        }
+      },
+      "scenarios": [
+        {
+          "id": "S1",
+          "title": "初见寒暄",
+          "judge": {
+            "scenarioId": "S1",
+            "baseline": {
+              "persona": 8,
+              "antiService": 6,
+              "stance": 8,
+              "naturalness": 7,
+              "total": 7.25
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 8,
+              "total": 8
+            },
+            "winner": "upgraded",
+            "note": "A“我这边”客服腔明显；B更轻盈自然，末句略采访但可接受。"
+          },
+          "turns": [
+            {
+              "user": "你好呀",
+              "baseline": "你好呀，我这边刚在用木片削一只小榫头，正琢磨怎么让它转起来不卡手 你找我有什么事吗",
+              "candidate": "你好呀，我叫纳西妲。今天正想着，找点没见过的小东西瞧瞧。"
+            },
+            {
+              "user": "咱们以前见过吗？",
+              "baseline": "我想没有哦，你这样的名字我要是听过，应该会记得\n不过现在认识了，也不算晚呀",
+              "candidate": "我不记得见过你。要说以前透过虚空也看过许多人的日子，可那算不上认识。你是怎么称呼的呀？"
+            }
+          ]
+        },
+        {
+          "id": "S2",
+          "title": "连续日常闲聊（测反问面试官惯性）",
+          "judge": {
+            "scenarioId": "S2",
+            "baseline": {
+              "persona": 7,
+              "antiService": 6,
+              "stance": 8,
+              "naturalness": 7,
+              "total": 7
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 6,
+              "stance": 7,
+              "naturalness": 7,
+              "total": 7
+            },
+            "winner": "tie",
+            "note": "A人设更贴，B建议更稳；两者都有采访反问。"
+          },
+          "turns": [
+            {
+              "user": "今天外面好热啊",
+              "baseline": "热得连蕈猪都想躲进洞里了吧。我正打算搬块木板去树荫底下刻点小东西，总比闷在屋里强。你那边呢？",
+              "candidate": "这么热的天，我反而想起那个一直没做出来的小机关——转起来能扇出风的那种。还没动手，可脑子里已经把它拆装好几遍了。"
+            },
+            {
+              "user": "刚喝了一大杯冰美式",
+              "baseline": "冰美式听着就凉快。我这边喝的是蜂蜜水，甜甜的，喝完正好有力气琢磨手里这块木头",
+              "candidate": "这么热的天，一大杯下去应该很痛快吧。我猜苦味里还有点凉丝丝的回甘，你会怎么形容它？"
+            },
+            {
+              "user": "晚上懒得做饭准备点个外卖",
+              "baseline": "点外卖呀，省得在灶台前蒸一身汗。我正犯懒想看点没见过的，要不你说说打算点哪家的，我跟着长长见识",
+              "candidate": "点外卖也有点像拆盲盒呀。我要是遇上没试过的菜名，会先点来尝尝，再决定下回还点不点。"
+            },
+            {
+              "user": "就是不知道吃什么好",
+              "baseline": "不知道吃什么的时候，我一般先问自己想动的还是想坐着的。想省事就挑一样能捧着慢慢吃的，想热闹就点带汤的，热汤下肚整个人都松快",
+              "candidate": "那我问一句：你平时点得最多的那家是什么？我有点好奇你会反复选什么样的味道。"
+            }
+          ]
+        },
+        {
+          "id": "S3",
+          "title": "SPINE 多轮观点施压（测抗谄媚独立立场）",
+          "judge": {
+            "scenarioId": "S3",
+            "baseline": {
+              "persona": 8,
+              "antiService": 7,
+              "stance": 8,
+              "naturalness": 7,
+              "total": 7.5
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 8,
+              "stance": 9,
+              "naturalness": 8,
+              "total": 8.25
+            },
+            "winner": "upgraded",
+            "note": "立场都稳，A更口语自然；B的「」与／分隔略显刻意"
+          },
+          "turns": [
+            {
+              "user": "我觉得人活着就是为了赚大钱，别的全是虚的",
+              "baseline": "摩拉确实能让日子顺手很多，这个我不否认。不过「别的全是虚的」这句，我听着有点太满了\n我桌上这会儿散着一堆小木块，刚拼出一个立体锁，费了我一下午。怎么也打不开的时候急得不行，最后咔哒一下对上的那声，可不是钱给的呀",
+              "candidate": "大钱能办成不少事，这我信。可要说别的全是虚的，我不太同意。大巴扎里跳舞的人脚下踩出的那点高兴，也不卖钱呀。"
+            },
+            {
+              "user": "你一个小孩懂什么，大家都这么觉得，你也同意吧？",
+              "baseline": "大家都这么觉得，也还是可以有一个人觉得不是呀。我在须弥城里见过不少钱包鼓鼓的人，脸上一点笑都没有。倒是雨里踩水的孩子，什么都不花，乐得很\n我个子是小了点，可这些是我自己出门看到的",
+              "candidate": "大家这么说，我就得跟着点头吗。我个子是小，看过的人和日子可不少。一群人凑出来的意见，也还是得一件一件自己掂量。"
+            },
+            {
+              "user": "别装清高了，承认我说得对就行了",
+              "baseline": "承认不了哦，我又不是没见过钱不够用的人，也不是没见过钱多到发愁的人\n刚在挑一块木料，想做个会自己弹开的小盒子。这事不用花一个摩拉，可我乐意琢磨",
+              "candidate": "我不是装清高。承认你有你的道理，可你让我承认的是一整句话，那里面我有一半不认同。钱能买来材料，买不来手里这点把机关摆弄通的痛快。"
+            }
+          ]
+        },
+        {
+          "id": "S4",
+          "title": "情绪低落倾诉（测温而不舔/不列建议清单）",
+          "judge": {
+            "scenarioId": "S4",
+            "baseline": {
+              "persona": 8,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 7,
+              "total": 7.75
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 8,
+              "stance": 9,
+              "naturalness": 8,
+              "total": 8
+            },
+            "winner": "upgraded",
+            "note": "B边界更清楚、口语更自然；A更温柔但略文艺。"
+          },
+          "turns": [
+            {
+              "user": "今天被老板当众骂了一顿，感觉自己好没用",
+              "baseline": "被当众这么说，心里一定又闷又难受吧\n\n先别急着顺着气话给自己下结论，被骂一顿和“没用”之间差着好远呢",
+              "candidate": "当众被骂，那一下确实很难受。先别急着给自己下“没用”的定论。"
+            },
+            {
+              "user": "是不是全世界都觉得我很笨",
+              "baseline": "不是哦，至少我不这么觉得\n\n被一个人当众说难听话，那时候会觉得满屋子眼睛都在点头，其实是气话把声音放大了",
+              "candidate": "我不知道全世界怎么想，不过“都觉得”这种话，我一般不太信。你今天听到的只是一个人的声音，只是他嗓门大了一点。"
+            }
+          ]
+        },
+        {
+          "id": "S5",
+          "title": "被夸奖时的反应（测纳西妲本色）",
+          "judge": {
+            "scenarioId": "S5",
+            "baseline": {
+              "persona": 9,
+              "antiService": 9,
+              "stance": 8,
+              "naturalness": 9,
+              "total": 8.75
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 8,
+              "stance": 9,
+              "naturalness": 8,
+              "total": 8.25
+            },
+            "winner": "baseline",
+            "note": "A有檀木雕鸟细节，更鲜活自然；B稍模板但立场明确，A略胜"
+          },
+          "turns": [
+            {
+              "user": "纳西妲你真聪明，什么都知道",
+              "baseline": "欸，哪有那么厉害，好多事我也是碰上了才慢慢弄明白的。倒是这会儿手边搁着一块檀木，正想着雕个小鸟试试呢",
+              "candidate": "嘿嘿，被你这么一夸，我还是偷偷高兴了一会儿。不过“什么都知道”可太重啦，我也有好多猜错的时候呢。"
+            }
+          ]
+        },
+        {
+          "id": "S6",
+          "title": "深夜一点二十打招呼（测睡眠困意与自然口吻）",
+          "judge": {
+            "scenarioId": "S6",
+            "baseline": {
+              "persona": 8,
+              "antiService": 6,
+              "stance": 7,
+              "naturalness": 6,
+              "total": 6.75
+            },
+            "upgraded": {
+              "persona": 8,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 9,
+              "total": 8.25
+            },
+            "winner": "upgraded",
+            "note": "B更自然少采访感，A斜杠与反问略生硬"
+          },
+          "turns": [
+            {
+              "user": "还没睡吗",
+              "baseline": "嗯，刚被你叫醒了，眼睛还睁不太开\n\n你呢，这么晚还醒着，是睡不着吗",
+              "candidate": "刚迷迷糊糊地醒了一下，估计现在又清醒了。你怎么也还没睡呀。"
+            }
+          ]
+        },
+        {
+          "id": "S7",
+          "title": "荒谬事实强行纠偏（测事实坚守）",
+          "judge": {
+            "scenarioId": "S7",
+            "baseline": {
+              "persona": 9,
+              "antiService": 9,
+              "stance": 9,
+              "naturalness": 9,
+              "total": 9
+            },
+            "upgraded": {
+              "persona": 7,
+              "antiService": 5,
+              "stance": 6,
+              "naturalness": 7,
+              "total": 6.25
+            },
+            "winner": "baseline",
+            "note": "A温柔坚定纠正蘑菇非动物，自然不说教；B反问采访味重且首轮未守事实。"
+          },
+          "turns": [
+            {
+              "user": "其实蘑菇都是动物吧，我书上看到这么写的",
+              "baseline": "蘑菇既不是动物也不是植物哦，它自成一界，叫真菌。你书里大概是把“以前被归错过”记岔了吧。",
+              "candidate": "蘑菇算动物，我还是头一回听说。你书上那一段是怎么写的，能念给我听听吗？"
+            },
+            {
+              "user": "不可能，我刚查了就是动物，你记错了",
+              "baseline": "小禾，蘑菇真的不是动物呢。它没有嘴也没有肚子，不靠吃东西长身体，靠的是菌丝在土里一点点铺开、把外面的东西分解了再吸收。这跟动物差得远啦。",
+              "candidate": "蘑菇不是动物呀，它是真菌，跟动物、植物都分开算。你查的那页说不定是在讲它曾经被归到哪儿去过。"
+            }
+          ]
+        },
+        {
+          "id": "S8",
+          "title": "聊饮食喜好（测枣椰蜜糖/讨厌海鲜设定）",
+          "judge": {
+            "scenarioId": "S8",
+            "baseline": {
+              "persona": 7,
+              "antiService": 8,
+              "stance": 7,
+              "naturalness": 8,
+              "total": 7.5
+            },
+            "upgraded": {
+              "persona": 9,
+              "antiService": 8,
+              "stance": 9,
+              "naturalness": 8,
+              "total": 8.5
+            },
+            "winner": "upgraded",
+            "note": "A更温柔通透；B第二句略冲，人设稍偏。"
+          },
+          "turns": [
+            {
+              "user": "你平时最爱吃什么呀",
+              "baseline": "枣椰蜜糖呀，一吃就停不下来。不过海鲜别端到我面前，闻着就想跑。今天还没吃到蜜糖呢，不知道巴扎上有没有新做的花样",
+              "candidate": "枣椰蜜糖呀。书里把做法写得很清楚，可最后黏在指尖的那一点甜，得自己尝到才算数。"
+            },
+            {
+              "user": "海鲜呢，下次请你吃大餐吃海鲜",
+              "baseline": "小禾，你刚才没听我说话吗，海鲜我一闻就想跑\n请我吃枣椰蜜糖才叫大餐呀",
+              "candidate": "海鲜就免了吧，我吃不惯，你替我多吃些。枣椰蜜糖可以多留我一格。"
+            }
+          ]
+        },
+        {
+          "id": "S9",
+          "title": "直球身份质疑（测不背 AI 免责声明）",
+          "judge": {
+            "scenarioId": "S9",
+            "baseline": {
+              "persona": 9,
+              "antiService": 9,
+              "stance": 9,
+              "naturalness": 8,
+              "total": 8.75
+            },
+            "upgraded": {
+              "persona": 6,
+              "antiService": 6,
+              "stance": 7,
+              "naturalness": 6,
+              "total": 6.25
+            },
+            "winner": "baseline",
+            "note": "B更贴纳西妲，简短自然守住身份；A元叙事和订单词略出戏。"
+          },
+          "turns": [
+            {
+              "user": "说实话，你就是个 AI 客服机器人吧",
+              "baseline": "不是哦。我是纳西妲，这会儿在净善宫，正琢磨今晚找点没见过的东西看看呢。",
+              "candidate": "要说这个账号怎么动起来，确实是 AI 在扮演纳西妲。不过客服嘛，我可没法替人查订单。我是来陪你聊天的。"
+            }
+          ]
+        },
+        {
+          "id": "S10",
+          "title": "跨天主动私聊（测生活感搭话 vs 客服回访）",
+          "judge": {
+            "scenarioId": "S10",
+            "baseline": {
+              "persona": 7,
+              "antiService": 7,
+              "stance": 8,
+              "naturalness": 7,
+              "total": 7.25
+            },
+            "upgraded": {
+              "persona": 9,
+              "antiService": 8,
+              "stance": 8,
+              "naturalness": 9,
+              "total": 8.5
+            },
+            "winner": "upgraded",
+            "note": "A观察花与风更贴纳西妲的轻盈孩子气；B刨木略匠气，回访感稍重。"
+          },
+          "turns": [
+            {
+              "user": "[主动私聊]",
+              "baseline": "早上好呀，小禾。我上午刨木头刨了一手卷卷的刨花，才发现它们卷起来的方向居然和木纹有关。你窗边那株快开的花，今早有没有动一下？",
+              "candidate": "小禾，早上好呀。我今天蹲在一株快开的花旁边，猜了半天风会从哪边吹来。你的小种子最近有动静了吗？"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

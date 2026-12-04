@@ -63,6 +63,8 @@ zySoulbot/
 
 ---
 
+人设编写、真人感设计与纳西妲的两轮盲测见[角色设计与评测](docs/CHARACTER.md)。
+
 ## 快速开始
 
 需要 **Node.js >= 24**（内置原生 `.ts` 运行与 `node:sqlite`）和 **pnpm**。

@@ -6,7 +6,7 @@ import { nowLocal, todayLocal } from '../shared/time.ts'
 import { DesireEngine } from '../soul/desire/engine.ts'
 import { trigramJaccard } from '../soul/memory/engine.ts'
 import type { DiaryBook } from '../storage/diary.ts'
-import type { InMemoryToolRegistry } from './registry.ts'
+import { toolSpec, type InMemoryToolRegistry } from './registry.ts'
 
 const ReadDiaryArgsSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -42,16 +42,9 @@ export function registerSelfLifeTools(
   const desires = deps.desires ?? new DesireEngine(deps.store)
   registry.register({
     layer: 'explore',
-    spec: {
-      name: 'read_diary',
-      description: '翻看自己写的日记（可指定日期 YYYY-MM-DD，不填则看最近 2 篇）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          date: { type: 'string', description: '可选日期，格式 YYYY-MM-DD' },
-        },
-      },
-    },
+    spec: toolSpec('read_diary', '翻看自己写的日记（可指定日期 YYYY-MM-DD，不填则看最近 2 篇）。', {
+      date: '可选日期，格式 YYYY-MM-DD',
+    }),
     async execute(args) {
       const { date } = ReadDiaryArgsSchema.parse(args)
       if (date) {
@@ -73,18 +66,10 @@ export function registerSelfLifeTools(
 
   registry.register({
     layer: 'create',
-    spec: {
-      name: 'write_diary',
-      description: '把今天自己的感受和真实发生的事写进日记本（属于你自己的回忆）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          content: { type: 'string', description: '日记正文，用第一人称' },
-          date: { type: 'string', description: '可选日期 YYYY-MM-DD，默认今天' },
-        },
-        required: ['content'],
-      },
-    },
+    spec: toolSpec('write_diary', '把今天自己的感受和真实发生的事写进日记本（属于你自己的回忆）。', {
+      content: '日记正文，用第一人称',
+      date: '可选日期 YYYY-MM-DD，默认今天',
+    }, ['content']),
     async execute(args, ctx) {
       const { content, date } = WriteDiaryArgsSchema.parse(args)
       const targetDate = date ?? todayLocal(ctx.now)
@@ -106,18 +91,10 @@ export function registerSelfLifeTools(
 
   registry.register({
     layer: 'explore',
-    spec: {
-      name: 'set_reminder',
-      description: '记下一个明确时间的提醒或约定，到点会准时想起去喊对方。',
-      parameters: {
-        type: 'object',
-        properties: {
-          text: { type: 'string', description: '提醒内容，如「喊他起床」「提醒他开会」' },
-          dueAtIso: { type: 'string', description: '到期时间（ISO 8601 格式，如 2026-11-25T07:00:00+08:00）' },
-        },
-        required: ['text', 'dueAtIso'],
-      },
-    },
+    spec: toolSpec('set_reminder', '记下一个明确时间的提醒或约定，到点会准时想起去喊对方。', {
+      text: '提醒内容，如「喊他起床」「提醒他开会」',
+      dueAtIso: '到期时间（ISO 8601 格式，如 2026-11-25T07:00:00+08:00）',
+    }, ['text', 'dueAtIso']),
     async execute(args, ctx) {
       const { text, dueAtIso } = SetReminderArgsSchema.parse(args)
       const ts = Date.parse(dueAtIso)
@@ -144,19 +121,11 @@ export function registerSelfLifeTools(
 
   registry.register({
     layer: 'explore',
-    spec: {
-      name: 'note_thought',
-      description: '把自己心里刚冒出来想做、想学、想唱或想查的一件事记进心事本里。',
-      parameters: {
-        type: 'object',
-        properties: {
-          want: { type: 'string', description: '第一人称一句话：我想做什么' },
-          why: { type: 'string', description: '为什么突然想做这件事' },
-          exitKind: { type: 'string', enum: ['experience', 'create_work', 'social', 'build_skill'] },
-        },
-        required: ['want', 'why'],
-      },
-    },
+    spec: toolSpec('note_thought', '把自己心里刚冒出来想做、想学、想唱或想查的一件事记进心事本里。', {
+      want: '第一人称一句话：我想做什么',
+      why: '为什么突然想做这件事',
+      exitKind: { type: 'string', enum: ['experience', 'create_work', 'social', 'build_skill'] },
+    }, ['want', 'why']),
     async execute(args, ctx) {
       const { want, why, exitKind } = NoteThoughtArgsSchema.parse(args)
       // P2-DES-01：统一经 DesireEngine.seed 创建念头，享受去重合并、容量上限与 3-gram 门禁
@@ -188,20 +157,12 @@ export function registerSelfLifeTools(
 
   registry.register({
     layer: 'create',
-    spec: {
-      name: 'save_work',
-      description: '把自己写好的小诗、随笔、设计方案或手工笔记正式存进作品集。',
-      parameters: {
-        type: 'object',
-        properties: {
-          kind: { type: 'string', enum: ['poem', 'note'], description: '作品类型：poem（诗/词）或 note（笔记/设计）' },
-          title: { type: 'string', description: '作品标题' },
-          content: { type: 'string', description: '作品正文内容' },
-          moodNote: { type: 'string', description: '可选，做完这件东西时的简短心境' },
-        },
-        required: ['title', 'content'],
-      },
-    },
+    spec: toolSpec('save_work', '把自己写好的小诗、随笔、设计方案或手工笔记正式存进作品集。', {
+      kind: { type: 'string', enum: ['poem', 'note'], description: '作品类型：poem（诗/词）或 note（笔记/设计）' },
+      title: '作品标题',
+      content: '作品正文内容',
+      moodNote: '可选，做完这件东西时的简短心境',
+    }, ['title', 'content']),
     async execute(args, ctx) {
       const { kind, title, content, moodNote } = SaveWorkArgsSchema.parse(args)
       const cleanTitle = title.trim()

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import {
   Users,
@@ -6,12 +6,12 @@ import {
   Trash2,
   MessageSquare,
   Wrench,
-  ChevronLeft,
-  ChevronRight,
   Bookmark,
 } from 'lucide-react'
+import { Pagination, paginate, SearchField } from '../components/ListControls.tsx'
+import { useViewLoad, useDeleteItem, useViewTab, type TabViewProps, useAction } from '../lib/view-state.ts'
 import { api } from '../lib/api.ts'
-import type { MemoryItem, RelationView, StoredMessage } from '../lib/api.ts'
+import type { MemoryItem, RelationView, StoredMessage, ThreadSummary } from '../lib/api.ts'
 import {
   AlertDialog,
   Badge,
@@ -20,6 +20,7 @@ import {
   ErrorState,
   Meter,
   UnderlineTabs,
+  SkeletonBars,
   useDelayedLoading,
 } from '../components/ui.tsx'
 import type { BadgeTone } from '../components/ui.tsx'
@@ -47,85 +48,47 @@ const KIND_LABEL: Record<string, string> = {
   insight: '感悟',
 }
 
-export function MemoryView({
-  botId,
-  initialTab,
-  onTabChange,
-}: {
-  botId: string
-  initialTab?: string
-  onTabChange?: (tab: 'people' | 'memories' | 'chat') => void
-}) {
+export function MemoryView({ botId, initialTab, onTabChange }: TabViewProps<'people' | 'memories' | 'chat'>) {
   const validTab = initialTab === 'memories' || initialTab === 'chat' ? initialTab : 'people'
-  const [tab, setTab] = useState<'people' | 'memories' | 'chat'>(validTab)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [tab, switchTab] = useViewTab(validTab, onTabChange)
 
   const [relations, setRelations] = useState<RelationView[]>([])
   const [memories, setMemories] = useState<MemoryItem[]>([])
   const [memPage, setMemPage] = useState(1)
   const [query, setQuery] = useState('')
-  const [searching, setSearching] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<MemoryItem | null>(null)
-  const [deleting, setDeleting] = useState(false)
+  const deletion = useDeleteItem(async (item: MemoryItem) => {
+    await api.deleteMemory(botId, item.id)
+    setMemories((prev) => prev.filter((entry) => entry.id !== item.id))
+  }, '已抹去这条记忆')
 
-  const [threads, setThreads] = useState<Array<{ threadKey: string; messageCount: number; lastAt: string; lastContent: string }>>([])
+  const [threads, setThreads] = useState<ThreadSummary[]>([])
   const [activeThread, setActiveThread] = useState('')
   const [messages, setMessages] = useState<StoredMessage[]>([])
-  const showSkeleton = useDelayedLoading(loading && relations.length === 0 && memories.length === 0 && threads.length === 0, 180)
 
-  useEffect(() => {
-    setTab(validTab)
-  }, [validTab])
+  const [searching, loadMemories] = useAction(async (q: string = query) => {
+    const m = await api.memories(botId, q)
+    setMemories(m.items)
+    setMemPage(1)
+  })
 
-  const switchTab = (next: 'people' | 'memories' | 'chat') => {
-    setTab(next)
-    onTabChange?.(next)
-  }
-
-  const loadMemories = async (q = query) => {
-    setSearching(true)
-    try {
-      const m = await api.memories(botId, q)
-      setMemories(m.items)
-      setMemPage(1)
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setSearching(false)
+  const { loading, error, reload } = useViewLoad(botId, async () => {
+    const [r, m, t] = await Promise.all([api.relations(botId), api.memories(botId, ''), api.threads(botId)])
+    setRelations(r.relations)
+    setMemories(m.items)
+    setThreads(t.threads)
+    if (t.threads[0]) {
+      setActiveThread(t.threads[0].threadKey)
+      const ms = await api.messages(botId, t.threads[0].threadKey)
+      setMessages(ms.messages)
+    } else {
+      setActiveThread('')
+      setMessages([])
     }
-  }
-
-  const loadAll = async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const [r, m, t] = await Promise.all([api.relations(botId), api.memories(botId, ''), api.threads(botId)])
-      setRelations(r.relations)
-      setMemories(m.items)
-      setThreads(t.threads)
-      if (t.threads[0]) {
-        setActiveThread(t.threads[0].threadKey)
-        const ms = await api.messages(botId, t.threads[0].threadKey)
-        setMessages(ms.messages)
-      } else {
-        setActiveThread('')
-        setMessages([])
-      }
-    } catch (e) {
-      const msg = (e as Error).message
-      setError(msg)
-      toast.error(msg)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
+  }, () => {
     setQuery('')
     setMemPage(1)
-    void loadAll()
-  }, [botId])
+  })
+  const showSkeleton = useDelayedLoading(loading && relations.length === 0 && memories.length === 0 && threads.length === 0)
 
   const selectThread = async (key: string) => {
     setActiveThread(key)
@@ -137,25 +100,7 @@ export function MemoryView({
     }
   }
 
-  const confirmDeleteMemory = async () => {
-    if (!deleteTarget) return
-    setDeleting(true)
-    try {
-      await api.deleteMemory(botId, deleteTarget.id)
-      setMemories((prev) => prev.filter((m) => m.id !== deleteTarget.id))
-      setDeleteTarget(null)
-      toast.success('已抹去这条记忆')
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setDeleting(false)
-    }
-  }
-
-  const pageSize = 10
-  const totalPages = Math.max(1, Math.ceil(memories.length / pageSize))
-  const safePage = Math.min(memPage, totalPages)
-  const pagedMemories = memories.slice((safePage - 1) * pageSize, safePage * pageSize)
+  const page = paginate(memories, memPage, 10)
 
   return (
     <div className="space-y-6">
@@ -170,13 +115,10 @@ export function MemoryView({
         ]}
       />
 
-      {error && <ErrorState title="无法加载记忆与关系" message={error} onRetry={() => { void loadAll() }} />}
+      {error && <ErrorState title="无法加载记忆与关系" message={error} onRetry={reload} />}
 
       {showSkeleton && (
-        <div className="ui-panel p-6 space-y-3">
-          <div className="ui-skeleton h-5 w-44" />
-          <div className="ui-skeleton h-16 w-full" />
-        </div>
+        <SkeletonBars className="ui-panel p-6 space-y-3" bars={['h-5 w-44', 'h-16 w-full']} />
       )}
 
       {/* 1) 人物关系 */}
@@ -199,14 +141,14 @@ export function MemoryView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <h2 className="text-[16px] font-semibold truncate">{r.displayName}</h2>
-                        <div className="text-[12px] font-mono-num" style={{ color: 'var(--gray-11)' }}>
+                        <div className="text-[12px] font-mono-num text-muted">
                           ID {r.userId} · {r.turns}&nbsp;轮对话
                         </div>
                       </div>
                       <Badge tone={st.tone}>{st.label}</Badge>
                     </div>
 
-                    <div className="pt-3 border-t space-y-2.5" style={{ borderColor: 'var(--gray-6)' }}>
+                    <div className="pt-3 border-t space-y-2.5">
                       <Meter label="信任 Trust" value={r.trust} min={0} max={1} />
                       <Meter label="亲密 Closeness" value={r.closeness} min={0} max={1} />
                       <Meter
@@ -220,10 +162,9 @@ export function MemoryView({
 
                     {r.tensions && r.tensions.length > 0 && (
                       <div
-                        className="rounded-[8px] border px-3 py-2.5 space-y-1.5"
-                        style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)' }}
+                        className="rounded-[8px] border px-3 py-2.5 space-y-1.5 bg-danger-wash border-danger-border"
                       >
-                        <div className="text-[12px] font-semibold" style={{ color: 'var(--danger-fg)' }}>
+                        <div className="text-[12px] font-semibold text-danger-ink">
                           未解心结（{r.tensions.length}）
                         </div>
                         {r.tensions.map((t) => (
@@ -241,14 +182,14 @@ export function MemoryView({
                     )}
 
                     {r.sharedStories.length > 0 && (
-                      <div className="pt-3 border-t space-y-1.5" style={{ borderColor: 'var(--gray-6)' }}>
-                        <div className="text-[12px] font-medium" style={{ color: 'var(--gray-11)' }}>共同经历</div>
+                      <div className="pt-3 border-t space-y-1.5">
+                        <div className="text-[12px] font-medium text-muted">共同经历</div>
                         <ul className="space-y-1">
                           {r.sharedStories.map((s, idx) => {
                             const storyText = typeof s === 'string' ? s : s.text
                             const storyKey = typeof s === 'string' ? idx : s.id
                             return (
-                              <li key={storyKey} className="font-voice text-[13px] leading-relaxed" style={{ color: 'var(--gray-12)' }}>
+                              <li key={storyKey} className="font-voice text-[13px] leading-relaxed text-ink">
                                 {storyText}
                               </li>
                             )
@@ -258,7 +199,7 @@ export function MemoryView({
                     )}
                   </div>
 
-                  <div className="text-[12px] font-mono-num pt-3 border-t" style={{ color: 'var(--gray-11)', borderColor: 'var(--gray-6)' }}>
+                  <div className="text-[12px] font-mono-num pt-3 border-t text-muted">
                     最近联系：{r.lastContactAt ?? r.lastSeen ?? '—'}
                   </div>
                 </article>
@@ -278,22 +219,12 @@ export function MemoryView({
             }}
             className="flex flex-col sm:flex-row gap-2"
           >
-            <div className="ui-input-group flex-1">
-              <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--gray-10)' }} aria-hidden="true" />
-              <label htmlFor="memory-fts-query" className="sr-only">全文检索记忆</label>
-              <input
-                id="memory-fts-query"
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="输入关键词全文检索记忆（支持 FTS5 中文）…"
-                className="ui-input-bare"
-              />
-            </div>
+            <SearchField id="memory-fts-query" label="全文检索记忆" placeholder="输入关键词全文检索记忆（支持 FTS5 中文）…"
+              value={query} onChange={setQuery} width="flex-1" largeIcon
+            />
             <div className="flex gap-2 shrink-0">
               {query && (
                 <Button
-                  variant="secondary"
                   onClick={() => {
                     setQuery('')
                     void loadMemories('')
@@ -308,7 +239,7 @@ export function MemoryView({
             </div>
           </form>
 
-          {pagedMemories.length === 0 ? (
+          {page.items.length === 0 ? (
             <EmptyState
               icon={Bookmark}
               title={query ? '没有找到匹配的记忆' : '记忆池还是空的'}
@@ -316,7 +247,6 @@ export function MemoryView({
               action={
                 query ? (
                   <Button
-                    variant="secondary"
                     size="sm"
                     onClick={() => {
                       setQuery('')
@@ -330,14 +260,14 @@ export function MemoryView({
             />
           ) : (
             <>
-              <ul className="divide-y" style={{ borderColor: 'var(--gray-6)' }}>
-                {pagedMemories.map((m) => {
+              <ul className="divide-y">
+                {page.items.map((m) => {
                   const clarityPct = Math.round((m.clarity ?? 1) * 100)
                   return (
                     <li key={m.id} className="py-3.5 flex items-start justify-between gap-4">
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2 text-[12px]" style={{ color: 'var(--gray-11)' }}>
-                          <span className="font-medium" style={{ color: 'var(--gray-12)' }}>
+                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted">
+                          <span className="font-medium text-ink">
                             {KIND_LABEL[m.kind] ?? m.kind}
                           </span>
                           <span>·</span>
@@ -349,7 +279,7 @@ export function MemoryView({
                             清晰度 {clarityPct}% · 想起 {m.recallCount}&nbsp;次 · {m.createdAt.slice(0, 16)}
                           </span>
                         </div>
-                        <p className="font-voice text-[14px] leading-relaxed max-w-[68ch] break-words" style={{ color: 'var(--gray-12)' }}>
+                        <p className="font-voice text-[14px] leading-relaxed max-w-[68ch] break-words text-ink">
                           {m.text}
                         </p>
                       </div>
@@ -357,7 +287,7 @@ export function MemoryView({
                         variant="ghost"
                         size="icon"
                         aria-label={`删除记忆：${m.text.slice(0, 20)}`}
-                        onClick={() => setDeleteTarget(m)}
+                        onClick={() => deletion.select(m)}
                         style={{ color: 'var(--danger-fg)' }}
                         className="shrink-0"
                       >
@@ -368,34 +298,7 @@ export function MemoryView({
                 })}
               </ul>
 
-              {totalPages > 1 && (
-                <div className="flex items-center justify-between pt-3 border-t text-[12px]" style={{ borderColor: 'var(--gray-6)', color: 'var(--gray-11)' }}>
-                  <span className="font-mono-num">
-                    显示 {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, memories.length)} / 共 {memories.length}&nbsp;条
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={safePage <= 1}
-                      onClick={() => setMemPage((p) => Math.max(1, p - 1))}
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                      上一页
-                    </Button>
-                    <span className="font-mono-num px-2">{safePage} / {totalPages}</span>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={safePage >= totalPages}
-                      onClick={() => setMemPage((p) => Math.min(totalPages, p + 1))}
-                    >
-                      下一页
-                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-              )}
+              <Pagination result={page} setPage={setMemPage} />
             </>
           )}
         </section>
@@ -413,8 +316,7 @@ export function MemoryView({
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[500px]">
               <aside
-                className="lg:col-span-3 border-b lg:border-b-0 lg:border-r p-3 space-y-1 max-h-[540px] overflow-y-auto"
-                style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--gray-6)' }}
+                className="lg:col-span-3 border-b lg:border-b-0 lg:border-r p-3 space-y-1 max-h-[540px] overflow-y-auto bg-inset border-hairline"
               >
                 {threads.map((t) => {
                   const active = activeThread === t.threadKey
@@ -436,10 +338,10 @@ export function MemoryView({
                       >
                         {t.threadKey}
                       </div>
-                      <div className="text-[12px] truncate mt-0.5" style={{ color: 'var(--gray-11)' }}>
+                      <div className="text-[12px] truncate mt-0.5 text-muted">
                         {t.lastContent}
                       </div>
-                      <div className="text-[11px] font-mono-num mt-1" style={{ color: 'var(--gray-10)' }}>
+                      <div className="text-[11px] font-mono-num mt-1 text-subtle">
                         {t.messageCount}&nbsp;条 · {t.lastAt.slice(5, 16)}
                       </div>
                     </button>
@@ -459,18 +361,18 @@ export function MemoryView({
                     if (m.role === 'summary') {
                       return (
                         <div key={m.id} className="flex items-center gap-3 py-1">
-                          <span className="flex-1 h-px" style={{ backgroundColor: 'var(--gray-6)' }} />
-                          <span className="text-[12px] font-voice px-2" style={{ color: 'var(--gray-11)' }}>
+                          <span className="flex-1 h-px bg-hairline" />
+                          <span className="text-[12px] font-voice px-2 text-muted">
                             早先梗概：{m.content}
                           </span>
-                          <span className="flex-1 h-px" style={{ backgroundColor: 'var(--gray-6)' }} />
+                          <span className="flex-1 h-px bg-hairline" />
                         </div>
                       )
                     }
                     const isBot = m.role === 'assistant'
                     return (
                       <div key={m.id} className={`flex flex-col ${isBot ? 'items-start' : 'items-end'}`}>
-                        <div className="text-[11px] mb-1 px-1 flex items-center gap-1.5" style={{ color: 'var(--gray-11)' }}>
+                        <div className="text-[11px] mb-1 px-1 flex items-center gap-1.5 text-muted">
                           <span className="font-medium">{m.userName}</span>
                           <time className="font-mono-num">{m.createdAt.slice(5, 16)}</time>
                         </div>
@@ -503,20 +405,17 @@ export function MemoryView({
       )}
 
       <AlertDialog
-        open={Boolean(deleteTarget)}
+        {...deletion.dialog}
         title="抹去这条记忆？"
         description={
-          deleteTarget ? (
+          deletion.target ? (
             <span>
-              删除后无法恢复，她将不再记得「<strong style={{ color: 'var(--gray-12)' }}>{deleteTarget.text}</strong>」。
+              删除后无法恢复，她将不再记得「<strong style={{ color: 'var(--gray-12)' }}>{deletion.target.text}</strong>」。
             </span>
           ) : ''
         }
         confirmLabel="抹去记忆"
         destructive
-        loading={deleting}
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={() => { void confirmDeleteMemory() }}
       />
     </div>
   )

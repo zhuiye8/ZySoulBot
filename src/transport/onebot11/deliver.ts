@@ -1,12 +1,11 @@
-// QQ 气泡拆分：清 Markdown、列表原子整块、合并悬挂冒号与碎片、尾随问句独立成泡、长文单泡防刷屏。
+// QQ 投递默认尊重作者的分段和标点，只有空行可能产生另一条消息。
 export interface SplitOptions {
+  /** 可选的单段文字分条长度；常规聊天不会按字数切开。 */
   maxChars?: number
   maxBubbles?: number
 }
 
 const LONG_TEXT = 600
-const TINY = 6
-const BACKCHANNEL = /^(唔+|嗯+|啊+|哦+|哎+|欸+|哈+|嘿+|唔嗯|嗯？|啊？|哦？)[？?。.…~～]*$/
 
 export function stripMarkdown(text: string): string {
   return text
@@ -23,85 +22,52 @@ export function stripMarkdown(text: string): string {
 const isListLine = (line: string): boolean => /^\s*(?:[-*•]|\d+[.、)]|[一二三四五六七八九十]+[、.])\s+/.test(line)
 
 function splitLong(unit: string, maxChars: number): string[] {
-  const sentences = unit.split(/(?<=[。！？!?~…\n])/).map((s) => s.trim()).filter(Boolean)
+  const sentences = unit.split(/(?<=[。！？!?~…])/u)
   const out: string[] = []
   let cur = ''
-  const flush = (): void => { if (cur.trim()) { out.push(cur.trim()); cur = '' } }
   for (const s of sentences) {
-    if (s.length > maxChars) {
-      flush()
-      for (let i = 0; i < s.length; i += maxChars) out.push(s.slice(i, i + maxChars))
-      continue
+    if (cur && cur.length + s.length > maxChars) {
+      out.push(cur)
+      cur = ''
     }
-    if ((cur + s).length > maxChars) flush()
-    cur += s
+    for (const character of s) {
+      if (cur && cur.length + character.length > maxChars) {
+        out.push(cur)
+        cur = ''
+      }
+      cur += character
+    }
   }
-  flush()
+  if (cur) out.push(cur)
   return out
 }
 
-// QQ 气泡口语自然化：柔化普通短气泡里的书面句号 `。`（句中改为空格换气，句尾省略），保留 `？`/`！`/`…`/`~`、引号内、列表和长文不动。
-function softenBubbleTail(bubble: string): string {
-  const firstLine = bubble.split('\n')[0] ?? ''
-  if (isListLine(firstLine) || bubble.length > 160) return bubble
-  let out = bubble
-  if (!out.includes('\n') && out.length <= 100 && !/[「」『』"“”]/.test(out)) {
-    out = out.replace(/。+(?=[^\s])/gu, ' ')
-  }
-  return out.replace(/。+$/u, '').trim()
-}
-
 export function splitReply(text: string, opts: SplitOptions = {}): string[] {
-  const maxChars = opts.maxChars ?? 80
-  const maxBubbles = opts.maxBubbles ?? 4
-  const clean = stripMarkdown(text).trim()
+  const maxChars = Math.max(1, Math.floor(opts.maxChars ?? Infinity))
+  const maxBubbles = Math.max(1, Math.floor(opts.maxBubbles ?? 4))
+  const clean = stripMarkdown(text).replace(/\r\n/g, '\n').trim()
   if (!clean) return []
-  if (clean.length > LONG_TEXT) return [clean]
-
-  const units: string[] = []
-  for (const para of clean.split(/\n{2,}/)) {
-    const lines = para.split('\n').map((l) => l.trim()).filter(Boolean)
-    let listBuf: string[] = []
-    const flushList = (): void => { if (listBuf.length) { units.push(listBuf.join('\n')); listBuf = [] } }
-    for (const line of lines) {
-      if (isListLine(line)) { listBuf.push(line); continue }
-      flushList()
-      units.push(line)
-    }
-    flushList()
-  }
+  if (clean.length > LONG_TEXT || text.includes('```')) return [clean]
 
   const bubbles: string[] = []
-  for (const u of units) {
-    if (isListLine(u.split('\n')[0] ?? '') || u.length <= maxChars) bubbles.push(u)
-    else bubbles.push(...splitLong(u, maxChars))
+  let previousWasStructured = false
+  for (const paragraph of clean.split(/\n(?:[ \t]*\n)+/)) {
+    // 多行诗节、歌词和列表的空行保留在同一条消息中。
+    const structured = paragraph.includes('\n') || isListLine(paragraph)
+    const previous = bubbles.at(-1)
+    if (previous && (/[：，,]$/.test(previous.trimEnd()) || (previousWasStructured && structured))) {
+      bubbles[bubbles.length - 1] += '\n\n' + paragraph
+    } else if (!structured && paragraph.length > maxChars) {
+      bubbles.push(...splitLong(paragraph, maxChars))
+    } else {
+      bubbles.push(paragraph)
+    }
+    previousWasStructured = structured
   }
 
-  const merged: string[] = []
-  for (const b of bubbles) {
-    const prev = merged[merged.length - 1]
-    if (prev && /[：，,]$/.test(prev)) merged[merged.length - 1] = `${prev}\n${b}`
-    else merged.push(b)
+  if (bubbles.length > maxBubbles) {
+    const tail = bubbles.splice(maxBubbles - 1).join('\n\n')
+    bubbles.push(tail)
   }
-
-  const tidy: string[] = []
-  for (const b of merged) {
-    const prev = tidy[tidy.length - 1]
-    if (b.length < TINY && !BACKCHANNEL.test(b) && prev) tidy[tidy.length - 1] = `${prev}\n${b}`
-    else tidy.push(b)
-  }
-
-  const withTail: string[] = []
-  for (const b of tidy) {
-    const m = /^([\s\S]{20,}?[。！？~…])\s*([^。！？\n]*[？?])\s*$/.exec(b)
-    if (m?.[1] && m[2]) withTail.push(m[1].trim(), m[2].trim())
-    else withTail.push(b)
-  }
-
-  if (withTail.length > maxBubbles) {
-    const head = withTail.slice(0, maxBubbles - 1)
-    const tail = withTail.slice(maxBubbles - 1).join('\n\n')
-    return [...head, tail].map(softenBubbleTail).filter(Boolean)
-  }
-  return withTail.map(softenBubbleTail).filter(Boolean)
+  return bubbles
 }
