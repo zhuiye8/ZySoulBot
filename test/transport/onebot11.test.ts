@@ -10,6 +10,7 @@ import { extractImages, extractRich, extractText, isAtMe, threadKeyOf } from '..
 import { splitReply } from '../../src/transport/onebot11/deliver.ts'
 import { ZysoulConfigSchema } from '../../src/shared/config.ts'
 import { createApp } from '../../src/app.ts'
+import { computeBubbleDelayMs, createOneBot11Transport } from '../../src/transport/onebot11/adapter.ts'
 import type { WsLike } from '../../src/transport/onebot11/adapter.ts'
 import type { ChatModel, ChatRequest, ChatResponse } from '../../src/shared/ports.ts'
 
@@ -108,6 +109,62 @@ describe('OneBot11 routing & bubble splitting', () => {
     assert.deepEqual(splitReply('写着「别着急。再等等。」。\n\n好啊！慢慢来～'), [
       '写着「别着急。再等等。」。', '好啊！慢慢来～',
     ])
+  })
+
+  it('computes dynamic bubble delay clamped to [600, 2500] with natural jitter', async () => {
+    // 极短气泡不低于 600ms
+    assert.equal(computeBubbleDelayMs('嗯', () => 0), 600)
+    assert.equal(computeBubbleDelayMs('', () => 0), 600)
+    assert.ok(computeBubbleDelayMs('嗯', () => 1) >= 600)
+
+    // 长气泡封顶 2500ms
+    const longText = '这句话特别长用来测试气泡打字延迟上限会不会超过两千五百毫秒'.repeat(3)
+    assert.equal(computeBubbleDelayMs(longText, () => 0), 2500)
+    assert.equal(computeBubbleDelayMs(longText, () => 1), 2500)
+
+    // 中等长度气泡随字数增长且不同随机种子产生自然抖动
+    const shortMid = computeBubbleDelayMs('你好呀今天吃了吗', () => 0.5)
+    const longerMid = computeBubbleDelayMs('今天下午风不大，刚路过街角顺手买了点甜点', () => 0.5)
+    assert.ok(shortMid >= 600 && shortMid <= 2500)
+    assert.ok(longerMid > shortMid && longerMid <= 2500)
+
+    const lowJitter = computeBubbleDelayMs('今天晚上想吃点什么', () => 0.1)
+    const highJitter = computeBubbleDelayMs('今天晚上想吃点什么', () => 0.9)
+    assert.ok(highJitter > lowJitter)
+
+    // 显式传 bubbleDelayMs: 0 可快速跳过延迟，避免拖慢单测
+    const fakeWs = new FakeWs()
+    const transport = createOneBot11Transport({
+      botId: 'test',
+      url: 'ws://127.0.0.1:3003',
+      bubbleDelayMs: 0,
+      onMessage: () => {},
+      wsFactory: () => {
+        queueMicrotask(() => fakeWs.triggerOpen())
+        return fakeWs
+      },
+    })
+    try {
+      await transport.start()
+      const t0 = Date.now()
+      await transport.send(
+        { messageType: 'private', userId: '10001' },
+        { type: 'text', text: '第一句。\n\n第二句。' },
+      )
+      assert.equal(fakeWs.sent.length, 2)
+      assert.ok(Date.now() - t0 < 500)
+    } finally {
+      await transport.dispose()
+    }
+  })
+
+  it('uses relaxed private batching defaults to avoid cutting off multi-message users', () => {
+    const cfg = ZysoulConfigSchema.parse({
+      chatLlm: { baseUrl: 'https://example.com/v1', apiKey: 'test', model: 'fake' },
+      bots: [{ id: 'nahida', dataDir: '/tmp/nahida' }],
+    })
+    assert.equal(cfg.bots[0]!.batch.privateQuietMs, 3000)
+    assert.equal(cfg.bots[0]!.batch.privateMaxWaitMs, 9000)
   })
 })
 

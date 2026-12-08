@@ -106,8 +106,10 @@ it('rewrites a group identity break before delivery, keeps valid extraction fiel
     for (const req of requests) assert.equal(req.messages[0]?.content, persona.staticSystemPrompt)
     const tail = requests[0]!.messages.at(-1)!.content
     assert.match(tail, /语感参考.*轻盈自然/)
-    for (const anchor of pickVoiceAnchors(persona, now.getMinutes(), 2)) assert.ok(tail.includes(anchor))
-    assert.match(tail, /<inner>行为:接话\/分享当下见闻/)
+    const anchorPool = pickVoiceAnchors(persona, 0, 50)
+    assert.ok(anchorPool.some((anchor) => tail.includes(anchor)))
+    assert.match(tail, /<inner>行为:接话\/表达困惑\/温和坚持\/提问/)
+    assert.match(tail, /群聊尽量简短，不对全群抛问题，默认不刻意 @ 人/)
     assert.match(tail, /嫌刚才那句拗口.*直球追问身份.*绝不跳出角色/)
     assert.deepEqual(store.recentMessages(input.threadKey, 10).map((m) => m.content), [input.text, rewrite])
     assert.deepEqual(store.memoriesAbout('guest', 10).map((m) => m.text), ['对方名字是小岚'])

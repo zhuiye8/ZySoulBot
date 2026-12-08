@@ -23,12 +23,27 @@ export interface WsLike {
   on(event: 'error', cb: (err: Error) => void): void
 }
 
+export const MIN_BUBBLE_DELAY_MS = 600
+export const MAX_BUBBLE_DELAY_MS = 2500
+
+// 按下一条气泡字数计算拟真打字延迟，并叠加随机抖动（范围 600–2500ms）。
+export function computeBubbleDelayMs(nextBubble: string, rng: () => number = Math.random): number {
+  const len = nextBubble.trim().length
+  const sample = rng()
+  const unit = Number.isFinite(sample) ? Math.max(0, Math.min(1, sample)) : 0.5
+  const jitter = Math.round(unit * 400)
+  const raw = 350 + len * 45 + jitter
+  return Math.max(MIN_BUBBLE_DELAY_MS, Math.min(MAX_BUBBLE_DELAY_MS, raw))
+}
+
 export interface OneBot11Options {
   botId: string
   url: string
   token?: string
   selfId?: string
+  /** 显式覆写固定气泡延迟（测试可传 0 跳过等待）；未传时按下一条气泡字数动态计算 */
   bubbleDelayMs?: number
+  bubbleDelayRng?: () => number
   onMessage: (msg: IncomingMessage) => void
   onLog?: (level: 'info' | 'warn' | 'error', msg: string) => void
   wsFactory?: (url: string, headers: Record<string, string>) => WsLike
@@ -40,7 +55,7 @@ export function createOneBot11Transport(opts: OneBot11Options): TransportPort {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let attempts = 0
   let selfId = opts.selfId ?? ''
-  const bubbleDelayMs = opts.bubbleDelayMs ?? 450
+  const fixedBubbleDelayMs = opts.bubbleDelayMs
 
   const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
 
@@ -204,8 +219,11 @@ export function createOneBot11Transport(opts: OneBot11Options): TransportPort {
           if (i === 0) throw error
           throw new PartialTextDeliveryError(bubbles.slice(0, i).join('\n\n'), error)
         }
-        if (i < bubbles.length - 1 && bubbleDelayMs > 0) {
-          await delay(bubbleDelayMs)
+        if (i < bubbles.length - 1) {
+          const waitMs = fixedBubbleDelayMs !== undefined
+            ? fixedBubbleDelayMs
+            : computeBubbleDelayMs(bubbles[i + 1]!, opts.bubbleDelayRng)
+          if (waitMs > 0) await delay(waitMs)
         }
       }
     },

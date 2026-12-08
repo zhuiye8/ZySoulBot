@@ -23,7 +23,7 @@ import type { PersonaPack } from '../persona/pack.ts'
 import { detectIdentityBreak, fallbackInCharacterReply, isIdentityChallenge } from '../persona/identity-guard.ts'
 import { BudgetDeferredError, type BudgetGuard } from '../governance/budget.ts'
 import type { BodyEngine } from '../body/engine.ts'
-import { intimacyTierOf } from '../memory/engine.ts'
+import { intimacyTierOf, trigramJaccard } from '../memory/engine.ts'
 import type { MemoryEngine } from '../memory/engine.ts'
 import type { RelationEngine } from '../relation/engine.ts'
 import { DesireEngine } from '../desire/engine.ts'
@@ -36,12 +36,112 @@ const COLD_OR_HOSTILE_RE = /(滚|闭嘴|别吵|别烦|烦死|好烦|懒得|随�
 const PUSHBACK_RE = /(不对|错了|明明|大家都|难道不|你必须|听我的|肯定|就是这样|承认吧|别杠|你也同意|记错了|瞎说|装清高|凭什么)/
 const EXPLICIT_CALL_RE = /(叫我|喊我|称呼我|我叫|名字是|改叫|可以叫)/
 const TRIVIAL_RE = /^(嗯+|啊+|好+|行+|ok|好的|好呀|好哒|[你您]好[啊呀哇]?|嗨|哈[喽啰]|hello|hi|收到|谢谢|晚安|早安|在吗|在不在|哈哈+|嘿嘿+|笑死|确实|是的|没错|懂了|知道了|拜拜|再见|1|6+)[。！？!?~～…\s]*$/i
+const ASKS_ACTIVITY_RE = /(?:在干[嘛吗啥]|干[嘛吗啥]呢|忙[吗嘛不]|在哪[儿里]?|最近(?:咋样|怎么样|忙啥|干嘛)|今天(?:干嘛|做了什么|过得))/
+const GREETING_FULL_RE = /^(?:(?:[你您]好|哈[喽啰]|嗨+|嘿+|hello|hi|hey|yo|早上好|上午好|中午好|下午好|晚上好|早安|晚安|早[呀啊哇]?|在吗|在不在|在嘛|在么|在不|拜拜|再见)[呀啊哇呢哦啦嘛哈]*\s*)+$/i
+const PARTICLE_STRIP_RE = /[\s，,。！？!?、；;：:"'「」『』（）()~～\-—…呀呢哦嗯啊啦嘛哈嘿]/g
+const QUESTION_STRUCTURES: Array<{ tag: string; re: RegExp }> = [
+  { tag: 'you_ne', re: /那?你呢[?？]*$/ },
+  { tag: 'ni_where', re: /你(?:那边|那里|这里|现在)/ },
+  { tag: 'ni_think', re: /你(?:觉得|认为|以为|喜欢|想)/ },
+  { tag: 'ni_ma', re: /^你.+吗[?？]*$/ },
+  { tag: 'polar_v', re: /(?:是不是|有没有|要不要|能不能|可不可以|会不会)/ },
+  { tag: 'rhetorical', re: /(?:难道|岂不是|不是吗|对不对|对吧)/ },
+  { tag: 'how_why', re: /(?:怎么|怎样|为什么|为啥|干嘛)/ },
+]
 
 export function isTrivialMessage(text: string): boolean {
   const t = text.trim()
   if (t.length === 0) return true
   if (COLD_OR_HOSTILE_RE.test(t)) return false
   return TRIVIAL_RE.test(t)
+}
+
+export function isBriefGreeting(text: string, botName = ''): boolean {
+  const t = text.trim()
+  if (!t || t.length > 12) return false
+  if (COLD_OR_HOSTILE_RE.test(t) || PUSHBACK_RE.test(t) || EXPLICIT_CALL_RE.test(t)) return false
+  const escapedBot = botName.trim()
+    ? botName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    : ''
+  const withoutBot = escapedBot ? t.replace(new RegExp(escapedBot, 'gi'), ' ') : t
+  const cleaned = withoutBot.replace(/[\s，,。！？!?~～…·、()（）「」]+/g, ' ').trim()
+  if (!cleaned) return false
+  return GREETING_FULL_RE.test(cleaned)
+}
+
+export function isCleanNickname(name?: string): boolean {
+  const s = name?.trim() ?? ''
+  if (!s || s.length > 8) return false
+  if (!/^[\u4e00-\u9fa5A-Za-z0-9 ]+$/.test(s)) return false
+  if (/[灬丶丿丨亅]/.test(s)) return false
+  const letters = s.replace(/[^A-Za-z\u4e00-\u9fa5]/g, '')
+  return letters.length >= 1 && letters.length <= 8
+}
+
+export function pickOpeningStyle(opts: {
+  isFirstMeeting: boolean
+  rawUserName?: string
+  rng?: () => number
+}): string {
+  const styles: string[] = [
+    '轻快应一声就好，简短自然不啰嗦',
+    opts.isFirstMeeting
+      ? '顺口好奇问一句对方是谁或找什么事'
+      : '顺口问一句对方找什么事或最近怎么样',
+    '顺着当下的时间点自然搭一句话',
+  ]
+  if (isCleanNickname(opts.rawUserName)) {
+    styles.push('顺口接一下对方昵称自然搭话')
+  }
+  const roll = (opts.rng ?? Math.random)()
+  const idx = Math.min(styles.length - 1, Math.max(0, Math.floor(roll * styles.length)))
+  return styles[idx]!
+}
+
+function extractQuestionClause(text: string): string {
+  const cleaned = text.replace(/「[^」]*」|“[^”]*”|‘[^’]*’|"[^"]*"/g, '').trim()
+  const parts = cleaned.split(/[。！!\n]+/).map((s) => s.trim()).filter(Boolean)
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i]!
+    if (invitesAnswer(part)) return part
+  }
+  return cleaned
+}
+
+function areSameStructureQuestions(a: string, b: string): boolean {
+  if (!invitesAnswer(a) || !invitesAnswer(b)) return false
+  const qa = extractQuestionClause(a)
+  const qb = extractQuestionClause(b)
+  if (trigramJaccard(qa, qb) >= 0.4) return true
+  for (const { re } of QUESTION_STRUCTURES) {
+    if (re.test(qa) && re.test(qb)) return true
+  }
+  return false
+}
+
+export function detectSelfRepetition(recentAssistantReplies: readonly string[]): string | null {
+  const window = recentAssistantReplies.slice(-3)
+  if (window.length < 2) return null
+  const prev = window[window.length - 2]!.trim()
+  const last = window[window.length - 1]!.trim()
+  const prevCore = prev.replace(PARTICLE_STRIP_RE, '')
+  const lastCore = last.replace(PARTICLE_STRIP_RE, '')
+  if (prevCore.length >= 5 && lastCore.length >= 5 && trigramJaccard(prev, last) > 0.6) {
+    return '你刚才两句说法太像了，这轮换个说法和句式自然接话。'
+  }
+  if (areSameStructureQuestions(prev, last)) {
+    return '你刚才连续两轮用了差不多结构的反问，这轮换个说法，不必沿用刚才的问法。'
+  }
+  return null
+}
+
+function hashString(text: string): number {
+  let h = 2166136261
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
 }
 
 const ExtractedFactSchema = z.object({
@@ -269,6 +369,7 @@ export interface ConversationDeps {
   auxModel?: ChatModel | null
   tools: ToolRegistry
   clock?: Clock
+  random?: () => number
   priceTable?: PriceTable
 }
 
@@ -299,16 +400,26 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   if (input.notice?.trim()) {
     dynamicParts.push(`刚刚发生的事：${input.notice.trim()}`)
   }
-  dynamicParts.push(`你的状态：\n${deps.body.renderBodyFacts(now, hoursSinceContact)}`)
+  const bodyFacts = input.mode === 'chat'
+    ? deps.body.renderBodyFacts(now, hoursSinceContact, {
+      includeSilenceDuration: false,
+      includeActivityDetails: ASKS_ACTIVITY_RE.test(input.text),
+    })
+    : deps.body.renderBodyFacts(now, hoursSinceContact)
+  dynamicParts.push(`你的状态：\n${bodyFacts}`)
 
   const isStrained = input.mode === 'chat' && deps.relations.isStrained(input.userId)
   const bodyState = deps.body.state(now)
-  const isBriefGreeting = input.mode === 'chat' && !input.images?.length && isTrivialMessage(input.text)
+  const briefGreeting = input.mode === 'chat' && !input.images?.length && isBriefGreeting(input.text, deps.persona.name)
+  const rng = deps.random ?? Math.random
 
   if (input.mode === 'chat') {
-    const anchors = pickVoiceAnchors(deps.persona, rel.turns + history.length + now.getMinutes(), 2)
-    if (anchors.length) {
-      dynamicParts.push(`语感参考（只取轻盈自然的口吻与短句节奏，不要照抄内容）：${anchors.map((anchor) => `「${anchor}」`).join('、')}`)
+    if (!briefGreeting) {
+      const anchorSeed = (hashString(input.userId) + rel.turns * 31 + history.length * 17 + Math.floor(rng() * 100_000)) >>> 0
+      const anchors = pickVoiceAnchors(deps.persona, anchorSeed, 2)
+      if (anchors.length) {
+        dynamicParts.push(`语感参考（只取轻盈自然的口吻与短句节奏，不要照抄内容）：${anchors.map((anchor) => `「${anchor}」`).join('、')}`)
+      }
     }
     const tier = intimacyTierOf(rel.stage)
     const shared = deps.memory.sharedStories(input.userId, 3, {
@@ -325,7 +436,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
       lastContactIso: lastContact,
     }))
     // 极简寒暄（你好/在吗/早安等）不把后台独处记忆灌进当轮，避免张口报独处行程
-    if (!isBriefGreeting) {
+    if (!briefGreeting) {
       const recalled = deps.memory.recallForTurn({
         listener: input.userId,
         tier,
@@ -344,7 +455,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   }
 
   const worldHaystack = [input.text, ...history.slice(-4).map((m) => m.content)].join('\n')
-  const worldSnippet = isBriefGreeting && history.length === 0
+  const worldSnippet = briefGreeting && history.length === 0
     ? ''
     : pickRelevantWorldFacts(deps.persona, worldHaystack, 500)
   if (worldSnippet) {
@@ -352,16 +463,33 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   }
 
   const recentAssistant = input.mode === 'chat'
-    ? history.filter((m) => m.role === 'assistant').slice(-2)
+    ? history.filter((m) => m.role === 'assistant').slice(-3)
     : []
   // HumanLM + Dialogue Act + SPINE 轻量隐状态对齐（0 训练、保 Prefix Cache）：
   // 私聊每轮及群聊关键回合启用 1 行紧凑 <inner> 锚定「对话行为 + 独立判断 + 口吻」；
   // 遇到观点施压/冲突时执行 SPINE 从零独立重审，剥离后不发给对方也不进历史。
-  const lastAsked = recentAssistant.length > 0 && invitesAnswer(recentAssistant.at(-1)!.content)
+  const recentTwo = recentAssistant.slice(-2)
+  const lastAsked = recentTwo.length > 0 && invitesAnswer(recentTwo.at(-1)!.content)
   if (lastAsked) {
-    dynamicParts.push(recentAssistant.length === 2 && invitesAnswer(recentAssistant[0]!.content)
+    dynamicParts.push(recentTwo.length === 2 && invitesAnswer(recentTwo[0]!.content)
       ? '你刚才连续问了对方两次。若他没有请你追问，可以接住他说的话，或说一点自己的想法。'
       : '你上一轮已经向对方提过一个问题。')
+  }
+  const selfRepetitionHint = detectSelfRepetition(recentAssistant.map((m) => m.content))
+  if (selfRepetitionHint) {
+    dynamicParts.push(selfRepetitionHint)
+  }
+
+  if (input.mode === 'chat' && (briefGreeting || rel.turns === 0)) {
+    const openingStyle = pickOpeningStyle({
+      isFirstMeeting: rel.turns === 0,
+      rawUserName: input.userName,
+      rng,
+    })
+    dynamicParts.push(`本轮开口方式（只取方向，用你自己的话自然说）：${openingStyle}。`)
+  }
+  if (input.mode === 'chat' && isGroup) {
+    dynamicParts.push('群聊尽量简短，不对全群抛问题，默认不刻意 @ 人。')
   }
 
   const isPushback = input.mode === 'chat' && PUSHBACK_RE.test(input.text)
@@ -383,13 +511,11 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
     const identityHint = identityChallenge
       ? '如果对方嫌刚才那句拗口，就当场换句更自然的口语；如果是直球追问身份，就轻快说清你是角色本人，绝不跳出角色自称 AI、自称在扮演或解释程序实现。'
       : ''
-    const greetingHint = isBriefGreeting
-      ? (rel.turns === 0
-        ? '对方只是随手打了个极简招呼，像真人在 QQ 上一样随口回 3–15 字就够（比如「你好呀，你是？」或轻快应一声），不要一上来就自报全名、汇报行程或端出巴扎/净善宫/木头设定。'
-        : '对方只是简短打招呼或应一声，随手短句接住就好（3–20 字内），对方没问起近况时不必主动汇报行程或设定。')
+    const greetingHint = briefGreeting
+      ? '对方只是简短打招呼，随手短句接住就好，只接眼前这句话，不主动展开对方没问的背景。'
       : ''
     dynamicParts.push(
-      `（开口前先写一行简短的 <inner>行为:接话/分享当下见闻/表达困惑/温和坚持/静静陪着/提问 | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的自然口语回复。${spineHint}${identityHint}${greetingHint}不要为了撑场子连续多轮追问（初见陌生人打招呼顺口问一句「你是？」完全自然）；平时就像真人在 QQ 聊天，对方没问起住处、行程或手头的事时别刻意报家门、别硬塞巴扎/净善宫/木头设定；说话简短轻盈（短寒暄 3–15 字，日常多数 1–2 句、20–45 字内），不用破折号「——」和「我这边/所以」书面腔；<inner> 里的内容不会发给对方，也不会记进对话历史。）`,
+      `（开口前先写一行简短的 <inner>行为:接话/表达困惑/温和坚持/提问 | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的自然口语回复。${spineHint}${identityHint}${greetingHint}只接对方眼前这句话，不主动展开对方没问的背景；不要为了撑场子连续多轮追问；回复长度跟着对方走，对方短你也短，对方认真讲一大段就多聊几句；不用破折号「——」和「我这边/所以」书面腔；<inner> 里的内容不会发给对方，也不会记进对话历史。）`,
     )
   }
 
@@ -438,6 +564,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
       toolLayers: input.toolLayers ?? ['explore', 'express', 'create'],
       allowedLayers: input.allowedLayers,
       reasoningEffort: input.reasoningEffort ?? (input.mode === 'solo' ? 'high' : 'low'),
+      temperature: input.mode === 'chat' ? (briefGreeting ? 0.95 : 0.8) : undefined,
       maxSteps: input.maxSteps ?? (input.mode === 'solo' ? 12 : 3),
       toolCtx: {
         botId: input.botId,
@@ -549,7 +676,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
   // 5) 门控 + 多合一后处理抽取（跳过极短寒暄，省 token）
   let extracted: UnifiedExtract | null = null
   const aux = deps.auxModel ?? deps.chatModel
-  if (persistChat && confirmedReply && !isTrivialMessage(input.text)) {
+  if (persistChat && confirmedReply && !isTrivialMessage(input.text) && !briefGreeting) {
     const existingTensions = deps.relations.get(input.userId).tensions
       .filter((t) => t.source === 'user' && !detectIdentityBreak(t.text, deps.persona))
       .map((t) => t.text)

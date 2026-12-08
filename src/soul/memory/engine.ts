@@ -171,14 +171,35 @@ function selectVisible(
 }
 
 const FACTUAL_QUERY_RE = /(几号|几点|哪天|地址|电话|密码|链接|网址|多少|怎么写|是什么|叫什么)/
+const L2_RECALL_COOLDOWN_MS = 6 * 3_600_000
 
 export class MemoryEngine {
   private store: SoulStore
   private readonly getPersona?: () => IdentitySubject
+  private readonly l2CooldownByUser = new Map<string, number>()
 
   constructor(store: SoulStore, getPersona?: () => IdentitySubject) {
     this.store = store
     this.getPersona = getPersona
+  }
+
+  private isL2CoolingDown(listener: string, memoryId: string, nowMs: number): boolean {
+    const key = `${listener}:${memoryId}`
+    const lastMs = this.l2CooldownByUser.get(key)
+    if (lastMs === undefined) return false
+    const elapsed = nowMs - lastMs
+    if (elapsed >= L2_RECALL_COOLDOWN_MS) {
+      this.l2CooldownByUser.delete(key)
+      return false
+    }
+    return elapsed >= 0
+  }
+
+  private recordL2Recall(listener: string, memoryId: string, nowMs: number): void {
+    for (const [k, ts] of this.l2CooldownByUser) {
+      if (nowMs - ts >= L2_RECALL_COOLDOWN_MS) this.l2CooldownByUser.delete(k)
+    }
+    this.l2CooldownByUser.set(`${listener}:${memoryId}`, nowMs)
   }
 
   private readable(item: MemoryItem, persona: IdentitySubject | undefined): MemoryItem | null {
@@ -254,7 +275,11 @@ export class MemoryEngine {
     for (const id of people) if (mentioned.has(id)) relevantPeople.add(id)
 
     const ranked = [...pool.values()]
-      .filter((item) => item.source !== 'private' || item.about.some((id) => relevantPeople.has(id)))
+      .filter((item) => {
+        if (item.source === 'private' && !item.about.some((id) => relevantPeople.has(id))) return false
+        if (!ctx.isBackground && item.provenance === 'L2_internal' && this.isL2CoolingDown(ctx.listener, item.id, nowMs)) return false
+        return true
+      })
       .map((item) => {
         const strength = memoryStrength(item, nowMs)
         const rel = bigramOverlap(item.text, ctx.query)
@@ -286,6 +311,9 @@ export class MemoryEngine {
         : ''
 
       lines.push(`- [${day}] ${provTag}${body}${fuzzyTag}${secretTag}${ownerTag}`)
+      if (!ctx.isBackground && item.provenance === 'L2_internal') {
+        this.recordL2Recall(ctx.listener, item.id, nowMs)
+      }
       // P0-2：后台任务读取 L2_internal 绝不累加 recallCount（切断自循环保活）
       if (!(ctx.isBackground && item.provenance === 'L2_internal')) {
         touchedIds.push(item.id)

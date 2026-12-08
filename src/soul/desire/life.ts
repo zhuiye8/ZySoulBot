@@ -177,7 +177,7 @@ export function collectSocialMotives(opts: {
     if (p.lastAtMs === undefined) continue
     if (isUnansweredBlocked(p.userId)) continue
     const hours = (opts.now.getTime() - p.lastAtMs) / 3_600_000
-    if (hours < 6) continue
+    if (hours < 18) continue
     const span = hours >= 48 ? `${Math.floor(hours / 24)} 天` : `${Math.round(hours)} 小时`
     out.push({
       kind: 'missing',
@@ -429,27 +429,45 @@ export async function composeActivityThinking(
 
 export async function composeOutreach(
   deps: LifeModelDeps,
-  inp: { traceId: string; purpose: string; relationFacts: string; memoryFacts: string; bodyFacts: string; recentLife?: string; now?: Date },
+  inp: {
+    traceId: string
+    purpose: string
+    relationFacts: string
+    memoryFacts: string
+    bodyFacts: string
+    recentLife?: string
+    recentChat?: string | readonly string[]
+    recentOutreaches?: readonly string[]
+    now?: Date
+  },
   signal?: AbortSignal,
 ): Promise<string | null> {
   const now = inp.now ?? new Date()
   const slotLabel = SLOT_LABEL[timeSlotOf(now)] ?? ''
-  const greetings = deps.persona.greeting.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean)
-  const anchor = greetings.length > 0 ? greetings[Math.floor(Math.random() * greetings.length)]! : ''
+  const recentChatText = typeof inp.recentChat === 'string'
+    ? inp.recentChat.trim()
+    : (inp.recentChat ?? []).map((s) => s.trim()).filter(Boolean).join('\n')
+  const recentOutreaches = (inp.recentOutreaches ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(-2)
   const system = `${deps.persona.staticSystemPrompt}
 现在时间是 ${nowLocal(now)}（${slotLabel}）。你想主动给对方发一条 QQ 消息（不是回复，是你先开口）。
 要点：
 - 分清「现在是${slotLabel} ${timeHHMM(now)}」和「以前聊天时的时间」，不要把半夜的旧话题说成此刻是深夜。
-- 如果只是好久没聊，优先顺手分享一件你最近刚做过的小事或刚看到的东西来自然搭话，不要干巴巴重复上次没聊完的旧问题。
-- 用自己平常对这个人说话的口吻，把这次想说的事说清就好。`
+- 优先自然接回对方最近提过的事、约定或挂念；实在没有可续的共同话题，再顺手说点自己的近况，不套用固定开场公式。
+- 如果有前两次主动发过的记录，避开相似的开头和句式，用自己平常对这个人说话的口吻自然开口就好。`
   const user = [
     `现在时间：${nowLocal(now)}（${slotLabel}）`,
     `缘由：${inp.purpose}`,
-    ...(inp.recentLife?.trim() ? [`你最近刚做过的事（可以顺手聊起）：\n${inp.recentLife.trim()}`] : []),
+    ...(recentChatText ? [`你们最近聊过的几句：\n${recentChatText}`] : []),
+    ...(recentOutreaches.length > 0
+      ? [`你前两次主动发给对方的话（这次换个开头，不要重复）：\n${recentOutreaches.map((s) => `- ${s}`).join('\n')}`]
+      : []),
+    ...(inp.recentLife?.trim() ? [`你最近刚做过的事（仅在自然合适时顺带一提）：\n${inp.recentLife.trim()}`] : []),
     `关于眼前人：\n${inp.relationFacts}`,
     ...(inp.memoryFacts ? [`记得的相关事：\n${inp.memoryFacts}`] : []),
     `此刻状态：\n${inp.bodyFacts}`,
-    ...(anchor ? [`平时开口的语气参考（别照抄）：${anchor}`] : []),
   ].join('\n\n')
 
   try {

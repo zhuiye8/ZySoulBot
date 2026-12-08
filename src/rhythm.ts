@@ -196,11 +196,25 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
     })
   }
 
+  const formatRecentChat = (soul: Soul, threadKey: string, userId: string): string =>
+    soul.store.recentMessages(threadKey, 6)
+      .filter((m) => m.role !== 'summary')
+      .map((m) => `${m.role === 'assistant' ? '你' : (m.userName || soul.relations.nameOf(userId))}：${m.content.slice(0, 120)}`)
+      .join('\n')
+
+  const recentOutreachesFor = (soul: Soul, userId: string): string[] =>
+    soul.store.recentTraces(20, 'life_spoke')
+      .filter((t) => t.data.userId === userId && typeof t.data.text === 'string' && t.data.text.trim().length > 0)
+      .slice(0, 2)
+      .reverse()
+      .map((t) => String(t.data.text).trim())
+
   const composeNotice = (
     bot: RhythmBot, model: ChatModel, traceId: string, now: Date, userId: string, purpose: string,
     budgetGuard: BudgetGuard, groupId?: string,
   ) => {
     const { soul } = bot
+    const threadKey = groupId ? `qq:group:${groupId}` : `qq:private:${userId}`
     return composeOutreach(
       { model, store: soul.store, persona: soul.persona, priceTable: opts.priceTable, budgetGuard },
       {
@@ -210,6 +224,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         }),
         memoryFacts: '',
         bodyFacts: soul.body.renderBodyFacts(now),
+        recentChat: formatRecentChat(soul, threadKey, userId),
       },
     )
   }
@@ -430,7 +445,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         try {
           const target = targetOf(p.threadKey, p.userId)
           const notice = finished
-            ? `你刚才忙完「${finished.label}」，回过神看到了他之前发来的话。`
+            ? '刚忙完手上的事，回过神看到了他之前发来的话。'
             : '你现在空下来了，回过神看到了他之前发来的话。'
           const out = await soul.handleTurn({
             mode: 'chat',
@@ -690,6 +705,9 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
         .map((m) => m.text.slice(0, 60))
       const recentLife = [...recentWorks, ...recentLifeMems].slice(0, 3).map((x) => `- ${x}`).join('\n')
 
+      const recentChat = formatRecentChat(soul, `qq:private:${uid}`, uid)
+      const recentOutreaches = recentOutreachesFor(soul, uid)
+
       const text = await composeOutreach(
         lifeDeps,
         {
@@ -704,6 +722,8 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
           memoryFacts: recalled.text,
           bodyFacts: soul.body.renderBodyFacts(now),
           recentLife,
+          recentChat,
+          recentOutreaches,
           now,
         },
       )
@@ -728,7 +748,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       if (choice.motive.kind === 'make_amends' && choice.motive.ref) {
         soul.relations.resolveSelfTension(uid, choice.motive.ref)
       }
-      soul.store.logTrace({ traceId, event: 'life_spoke', level: 'info', data: { userId: uid, kind: choice.motive.kind } })
+      soul.store.logTrace({ traceId, event: 'life_spoke', level: 'info', data: { userId: uid, kind: choice.motive.kind, text: text.slice(0, 120) } })
     }
   }
 

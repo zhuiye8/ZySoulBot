@@ -387,10 +387,12 @@ describe('Live telemetry bugfix regressions (2026-11-27)', () => {
         { persona, store, body, memory, relations, chatModel, auxModel, tools, clock: { now: () => t0 } },
         { mode: 'chat', botId: 'nahida', threadKey: 'qq:private:u1', userId: 'u1', userName: '★灬☆そ', text: '叫我追夜吧' },
       )
-      // 范例留在系统提示。当前用户消息只和本轮真实上下文一起交给模型。
+      // 范例留在系统提示，QQ 段示例绝不灌入当轮动态尾注。
       assert.equal(out1.reply, '追夜 好，我记住了')
       assert.ok(persona.staticSystemPrompt.includes(persona.examples))
-      for (const line of persona.examples.split(/\r?\n/)) {
+      assert.ok(!seenDynamicBlocks[0]!.includes(persona.examples))
+      const qqSection = persona.examples.split(/^##\s+QQ/m)[1] ?? ''
+      for (const line of qqSection.split(/\r?\n/)) {
         if (line.startsWith('纳西妲：')) assert.ok(!seenDynamicBlocks[0]!.includes(line.slice(4)))
       }
       assert.match(seenDynamicBlocks[0]!, /行为:.*独立判断:.*口吻:/)

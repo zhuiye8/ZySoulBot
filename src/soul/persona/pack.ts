@@ -182,27 +182,40 @@ export function pickRelevantWorldFacts(pack: PersonaPack, haystack: string, maxC
   return snippets.join('\n\n')
 }
 
-// ContextEcho 单轮正样本口语锚点抽取器（纯函数，从 examples.md 抽取短原声放入末尾动态块，不污染静态 Prefix Cache）
+const CANON_VOICE_HEADER_RE = /^##\s*原作角色原声/u
+const PURE_GREETING_ANCHOR_RE = /^(?:早安|早上好|午安|中午好|下午好|晚上好|晚安|[你您]们?好[啊呀哇呢]?|哈[喽啰]|嗨|hi|hello)(?:[…，,。！？!?~～\s]|$)/iu
+
+// ContextEcho 单轮正样本口语锚点抽取器（纯函数，仅从 examples.md 的「## 原作角色原声」段抽取非问候短原声放入末尾动态块，不污染静态 Prefix Cache）
 export function pickVoiceAnchors(pack: PersonaPack, seed: number, count = 2): string[] {
   if (!pack.examples.trim() || count <= 0) return []
-  const lines = pack.examples
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#') && !l.startsWith('>') && !l.startsWith('-') && !l.startsWith('对方') && !l.includes('❌'))
+  const rawLines = pack.examples.split(/\r?\n/).map((l) => l.trim())
+  const startIdx = rawLines.findIndex((l) => CANON_VOICE_HEADER_RE.test(l))
+  if (startIdx < 0) return []
+
+  const sectionLines: string[] = []
+  for (let i = startIdx + 1; i < rawLines.length; i++) {
+    const line = rawLines[i]!
+    if (/^##\s+/.test(line)) break
+    if (!line || line.startsWith('#') || line.startsWith('>') || line.startsWith('-') || line.startsWith('对方') || line.includes('❌')) {
+      continue
+    }
+    sectionLines.push(line)
+  }
 
   const pool: string[] = []
   const selfPrefix = new RegExp(`^${pack.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[：:]\\s*`)
-  for (const line of lines) {
+  for (const line of sectionLines) {
     const cleaned = line.replace(selfPrefix, '').trim()
-    if (cleaned.length >= 4 && cleaned.length <= 48 && !pool.includes(cleaned)) {
+    if (cleaned.length >= 4 && cleaned.length <= 48 && !PURE_GREETING_ANCHOR_RE.test(cleaned) && !pool.includes(cleaned)) {
       pool.push(cleaned)
     }
   }
   if (pool.length === 0) return []
   const out: string[] = []
-  const start = Math.abs(Math.floor(seed)) % pool.length
+  const start = Number.isFinite(seed) ? Math.abs(Math.floor(seed)) % pool.length : 0
+  const step = pool.length % 3 === 0 ? 1 : 3
   for (let i = 0; i < Math.min(count, pool.length); i++) {
-    out.push(pool[(start + i * 3) % pool.length]!)
+    out.push(pool[(start + i * step) % pool.length]!)
   }
   return out
 }

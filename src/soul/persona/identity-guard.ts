@@ -71,10 +71,36 @@ export function detectIdentityBreak(text: string, persona?: IdentitySubject): Id
   return null
 }
 
-export function fallbackInCharacterReply(userText: string, persona: IdentitySubject): string {
-  const name = persona.name
+const AWKWARD_FALLBACKS = [
+  '唔，刚才那句说得有点绕了，我换个直白点的说法',
+  '好吧好吧，刚才那句是有点端着了，我重新说',
+  '哎呀，刚才顺口说得太书面了，听着别扭的话我换一句',
+] as const
+
+const NAMELESS_IDENTITY_FALLBACKS = [
+  '是我呀，我在这儿呢',
+  '就是我本人呀，怎么啦',
+  '是我呢，别怀疑啦',
+] as const
+
+function pickVariant(pool: readonly string[], seed?: number): string {
+  const idx = seed !== undefined && Number.isFinite(seed)
+    ? Math.abs(Math.floor(seed)) % pool.length
+    : Math.floor(Math.random() * pool.length)
+  return pool[idx]!
+}
+
+export function fallbackInCharacterReply(userText: string, persona: IdentitySubject, seed?: number): string {
+  const name = persona.name?.trim()
   if (/不像人|拗口|奇怪|生硬/.test(userText)) {
-    return '唔，刚才那句说得有点绕了。换句直白点的说，我就在这儿听着呢'
+    return pickVariant(AWKWARD_FALLBACKS, seed)
   }
-  return name ? `我就是${name}呀。` : '是我呀，我在这儿呢'
+  if (name) {
+    return pickVariant([
+      `我就是${name}呀，如假包换`,
+      `我就是${name}本人呢，怎么突然这么问`,
+      `真要说的话，我就是${name}呀`,
+    ], seed)
+  }
+  return pickVariant(NAMELESS_IDENTITY_FALLBACKS, seed)
 }

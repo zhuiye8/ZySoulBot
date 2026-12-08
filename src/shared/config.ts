@@ -127,8 +127,8 @@ export const BotConfigSchema = z.object({
     chimeMin: z.number().min(0).max(1).default(0.55),
   }).default({}),
   batch: z.object({
-    privateQuietMs: z.number().int().nonnegative().default(1200),
-    privateMaxWaitMs: z.number().int().nonnegative().default(3500),
+    privateQuietMs: z.number().int().nonnegative().default(3000),
+    privateMaxWaitMs: z.number().int().nonnegative().default(9000),
     groupQuietMs: z.number().int().nonnegative().default(2000),
     groupMaxWaitMs: z.number().int().nonnegative().default(12_000),
     groupExtendMs: z.number().int().nonnegative().default(3000),

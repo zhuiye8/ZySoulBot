@@ -287,15 +287,21 @@ export class BodyEngine {
   renderBodyFacts(
     now: Date = new Date(),
     hoursSinceContact?: number,
-    opts?: { includeInternalCauses?: boolean },
+    opts?: {
+      includeInternalCauses?: boolean
+      includeActivityDetails?: boolean
+      includeSilenceDuration?: boolean
+    },
   ): string {
     const s = this.tick(now)
     const lines: string[] = []
     const includeInternal = opts?.includeInternalCauses !== false
+    const includeActivityDetails = opts?.includeActivityDetails !== false
+    const includeSilenceDuration = opts?.includeSilenceDuration !== false
 
-    // 1) 最近 6 小时内真实发生过的情绪来由（最多 2 条；内部联想时可过滤自身 L2 来由防止回声室）
+    // 1) 最近 6 小时内真实发生过的情绪来由（最多 2 条；内部联想或常规聊天隔离时过滤自身 L2 来由）
     const causes = this.store.recentEmotionCauses(6).filter((c) => {
-      if (!includeInternal && c.source === 'life') return false
+      if ((!includeInternal || !includeActivityDetails) && c.source === 'life') return false
       const t = Date.parse(c.createdAt.replace(' ', 'T'))
       return Number.isFinite(t) && now.getTime() - t < 6 * 3_600_000
     }).slice(-2)
@@ -303,7 +309,7 @@ export class BodyEngine {
       if (c.source === 'life') lines.push(`刚才自己做了件事：${c.text}`)
       else lines.push(c.who ? `刚才${c.who}说：「${c.text}」` : `刚才发生的事：「${c.text}」`)
     }
-    if (causes.length === 0 && hoursSinceContact !== undefined && hoursSinceContact >= 8) {
+    if (includeSilenceDuration && causes.length === 0 && hoursSinceContact !== undefined && hoursSinceContact >= 8) {
       const h = Math.round(hoursSinceContact)
       lines.push(h >= 24 ? `已经 ${Math.floor(h / 24)} 天没人来找你说话了。` : '今天一直很安静，没什么人来找你。')
     }
@@ -343,9 +349,13 @@ export class BodyEngine {
     if ((s.drives.curiosity ?? 0.5) >= 0.74) lines.push('想看点没见过的东西。')
     if ((s.drives.creative ?? 0.5) >= 0.68) lines.push('手边有点想摆弄点什么。')
 
-    // 5) 正在进行的活动
+    // 5) 正在进行的活动（隔离模式下只给无内容的忙碌体感，不泄漏活动名/地点/独处念头）
     if (s.activity) {
-      lines.push(`你此刻正在${s.activity.place}，${s.activity.label}${s.activity.thinking ? `（心里在想：${s.activity.thinking}）` : ''}。`)
+      if (includeActivityDetails) {
+        lines.push(`你此刻正在${s.activity.place}，${s.activity.label}${s.activity.thinking ? `（心里在想：${s.activity.thinking}）` : ''}。`)
+      } else {
+        lines.push('手上正忙，回短点。')
+      }
     }
 
     if (lines.length === 0) lines.push('和平常一样，没什么特别波动。')

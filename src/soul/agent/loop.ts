@@ -57,14 +57,35 @@ export interface AgentLoopResult {
   toolsHash: string
 }
 
+function parseHistoryTimeMs(createdAt: string): number {
+  if (!createdAt) return Number.NaN
+  return Date.parse(createdAt.includes('T') ? createdAt : createdAt.replace(' ', 'T'))
+}
+
+export function formatHistoryTimeGap(gapMs: number): string | null {
+  const hours = gapMs / 3_600_000
+  if (!Number.isFinite(hours) || hours < 6) return null
+  if (hours >= 24) return `[隔了${Math.floor(hours / 24)}天]`
+  return `[隔了${Math.floor(hours)}小时]`
+}
+
 // 将历史消息渲染为稳定的前缀序列（绝不把大段工具原始返回放进历史）。
+// 相邻历史消息跨度 ≥ 6 小时时插入由已存 createdAt 确定性计算的时间标记，绝不破坏 Prefix Cache。
 export function buildHistoryMessages(history: StoredMessage[], isGroup: boolean): ChatMessage[] {
   const out: ChatMessage[] = []
+  let prevTimeMs = Number.NaN
   for (const m of history) {
     if (m.role === 'summary') {
       out.push({ role: 'user', content: `[早先对话梗概] ${m.content}` })
+      prevTimeMs = Number.NaN
       continue
     }
+    const curTimeMs = parseHistoryTimeMs(m.createdAt)
+    if (Number.isFinite(prevTimeMs) && Number.isFinite(curTimeMs)) {
+      const marker = formatHistoryTimeGap(curTimeMs - prevTimeMs)
+      if (marker) out.push({ role: 'user', content: marker })
+    }
+    if (Number.isFinite(curTimeMs)) prevTimeMs = curTimeMs
     if (m.role === 'user') {
       const text = isGroup && m.userName ? `${m.userName}: ${m.content}` : m.content
       out.push({ role: 'user', content: text })
