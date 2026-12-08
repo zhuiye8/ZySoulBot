@@ -111,6 +111,44 @@ describe('OneBot11 routing & bubble splitting', () => {
     ])
   })
 
+  it('splits colloquial trailing questions and 45+ char multi-sentence prose without breaking short statements', () => {
+    // 截图复现：模型没空行且反问没打问号（带句号或空格分隔）都能轻兜底拆开
+    assert.deepEqual(
+      splitReply('我是纳西妲，须弥的草神，人们也叫我小吉祥草王。你呢，怎么称呼你才好呀，这名字我念不太出来'),
+      ['我是纳西妲，须弥的草神，人们也叫我小吉祥草王', '你呢，怎么称呼你才好呀，这名字我念不太出来'],
+    )
+    assert.deepEqual(
+      splitReply('我是纳西妲，须弥的草神，人们也叫我小吉祥草王 你呢，怎么称呼你才好呀，这名字我念不太出来'),
+      ['我是纳西妲，须弥的草神，人们也叫我小吉祥草王', '你呢，怎么称呼你才好呀，这名字我念不太出来'],
+    )
+    assert.deepEqual(
+      splitReply('这歌调子挺轻快的。你平时也爱听这种吗'),
+      ['这歌调子挺轻快的', '你平时也爱听这种吗'],
+    )
+    assert.deepEqual(
+      splitReply('辛苦啦，这个点才下班。手边有甜的东西吗，吃点再睡会舒服些'),
+      ['辛苦啦，这个点才下班', '手边有甜的东西吗，吃点再睡会舒服些'],
+    )
+    assert.deepEqual(
+      splitReply('我是纳西妲，须弥的草神。不过你这么晚来问这个，是对神明感兴趣，还是单纯睡不着呀'),
+      ['我是纳西妲，须弥的草神', '不过你这么晚来问这个，是对神明感兴趣，还是单纯睡不着呀'],
+    )
+    // 超过 45 字的两句陈述也会在句界自然轻拆
+    assert.deepEqual(
+      splitReply('今天下午风挺轻的，我刚在窗边听了一会儿雨声。等会儿打算去泡杯热茶，顺便把昨晚没看完的书翻完。'),
+      ['今天下午风挺轻的，我刚在窗边听了一会儿雨声', '等会儿打算去泡杯热茶，顺便把昨晚没看完的书翻完'],
+    )
+    // 非问句的否定/不定代词短语、极短空格前缀、以及简短两句不被误拆
+    assert.deepEqual(
+      splitReply('风挺轻的。今天没什么事，随便逛逛。'),
+      ['风挺轻的 今天没什么事，随便逛逛'],
+    )
+    assert.deepEqual(
+      splitReply('你 吃了吗'),
+      ['你 吃了吗'],
+    )
+  })
+
   it('computes dynamic bubble delay clamped to [600, 2500] with natural jitter', async () => {
     // 极短气泡不低于 600ms
     assert.equal(computeBubbleDelayMs('嗯', () => 0), 600)

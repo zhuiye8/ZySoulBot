@@ -392,10 +392,15 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
     ? Math.max(0, (now.getTime() - Date.parse(lastContact.replace(' ', 'T'))) / 3_600_000)
     : undefined
 
+  const briefGreeting = input.mode === 'chat' && !input.images?.length && isBriefGreeting(input.text, deps.persona.name)
   const dynamicParts: string[] = []
   dynamicParts.push(`现在时间：${timeHHMM(now)}（${isGroup ? '群聊，在场所有人都看得到' : input.mode === 'solo' ? '你一个人的独处时间' : `私聊，只有你和${who}两个人`}）。`)
   if (input.mode === 'chat' && input.threadKey.startsWith('qq:')) {
-    dynamicParts.push('QQ 里同一个意思放在一条消息里。排诗句、歌词或清单可以单换行，另有一句值得单独发给对方时再空一行。')
+    dynamicParts.push(
+      briefGreeting
+        ? '你在 QQ 里回简短招呼，直接一条发完就好。'
+        : '你在 QQ 里发消息：一句话能接住就一条发完；如果答完一件事又转个话头、顺口反问或补一句想法，就像真人敲回车那样中间空一行分开发。排诗句、歌词或清单时用单换行留在同一条里。',
+    )
   }
   if (input.notice?.trim()) {
     dynamicParts.push(`刚刚发生的事：${input.notice.trim()}`)
@@ -410,7 +415,6 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
 
   const isStrained = input.mode === 'chat' && deps.relations.isStrained(input.userId)
   const bodyState = deps.body.state(now)
-  const briefGreeting = input.mode === 'chat' && !input.images?.length && isBriefGreeting(input.text, deps.persona.name)
   const rng = deps.random ?? Math.random
 
   if (input.mode === 'chat') {

@@ -198,6 +198,7 @@ describe('Route A core chat experience', () => {
       assert.equal(requests[1]!.temperature, 0.95)
       const tail2 = requests[1]!.messages.at(-1)!.content
       assert.doesNotMatch(tail2, /分享当下见闻|静静陪着|20–45 字|巴扎|净善宫|木头|你好呀，你是？/)
+      assert.match(tail2, /回简短招呼，直接一条发完就好/)
       assert.match(tail2, /回复长度跟着对方走/)
       assert.match(tail2, /只接对方眼前这句话，不主动展开对方没问的背景/)
 
@@ -208,6 +209,7 @@ describe('Route A core chat experience', () => {
       )
       assert.equal(requests[2]!.temperature, 0.8)
       const tail3 = requests[2]!.messages.at(-1)!.content
+      assert.match(tail3, /像真人敲回车那样中间空一行分开发/)
       assert.match(tail3, /在窗边拼木锁/)
       assert.match(tail3, /语感参考/)
     } finally {
