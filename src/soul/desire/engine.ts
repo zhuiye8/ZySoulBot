@@ -383,7 +383,7 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
 出口说明：
 - experience：自己查资料、逛逛、琢磨就能体验的事
 - create_work：写诗/写词唱歌/画画/写笔记等创作型表达
-- social：想找某个人聊聊、问问、分享心情
+- social：仅限明确指向 QQ 里的真实好友想发消息聊聊、分享心情；若对象是自己世界里的人物（如流浪者、路人、梦里的孩子）请归为 experience
 - build_skill：确实缺一项可重复使用的脚本/工具本领（仅此时填 skillAction/skillName/spec/needsCredential）
   · 若已有技能已经能做 → skillAction="reuse"
   · 若在已有技能上改造 → skillAction="extend" 且 basedOn 填已有技能名

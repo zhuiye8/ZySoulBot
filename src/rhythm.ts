@@ -268,7 +268,7 @@ export function createRhythm(opts: RhythmOptions): RhythmHandle {
       : ''
     const actionHint = building
       ? '查资料、写脚本并用 register_skill 自检登记。'
-      : '查资料、亲自试一试，或把写好的作品用 save_work 收进作品集、把感想写进日记。'
+      : '用查资料、save_work 存作品或 write_diary 记感想直接收尾（本轮不是写代码造技能，不要调用 workspace_* 或 register_skill 工具）。'
     const deferredNote = desire.deferredArtifacts?.length
       ? '\n上次已经登记了部分产物，先说清结果和剩下的事，避免重复提交。'
       : ''

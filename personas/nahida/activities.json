@@ -21,13 +21,49 @@
   },
   {
     "id": "woodcraft",
-    "label": "拿木料和小刻刀做一件立体拼合锁",
+    "label": "偶尔翻出木料，随手摆弄个小拼图解解闷",
     "place": "净善宫",
-    "times": ["evening", "night"],
-    "durationMin": [30, 80],
+    "times": ["night"],
+    "durationMin": [25, 50],
     "yields": "none",
-    "effects": { "energy": -0.08, "pad": { "p": 0.09, "d": 0.06 }, "drives": { "creative": -0.18 } },
+    "effects": { "energy": -0.07, "pad": { "p": 0.06, "d": 0.04 }, "drives": { "creative": -0.1 } },
     "source": "角色故事《玩具箱》"
+  },
+  {
+    "id": "browse_curiosities",
+    "label": "捧着手机翻外面世界的新奇冷知识和好玩的小故事",
+    "place": "窗边",
+    "times": ["morning", "afternoon", "evening"],
+    "durationMin": [15, 35],
+    "yields": "sight",
+    "effects": { "energy": -0.02, "pad": { "p": 0.07, "a": 0.04 }, "drives": { "curiosity": -0.15 } }
+  },
+  {
+    "id": "listen_music",
+    "label": "窝在窗边戴着耳机听歌，顺便放空发会儿呆",
+    "place": "窗边",
+    "times": ["afternoon", "evening", "night"],
+    "durationMin": [20, 45],
+    "yields": "none",
+    "effects": { "energy": 0.14, "pad": { "p": 0.08, "a": -0.05 }, "drives": { "creative": -0.08 } }
+  },
+  {
+    "id": "jot_whimsy",
+    "label": "想到什么奇思妙想，随手写几句小段子或生活观察",
+    "place": "书桌边",
+    "times": ["morning", "afternoon", "evening"],
+    "durationMin": [15, 35],
+    "yields": "sight",
+    "effects": { "energy": -0.04, "pad": { "p": 0.08, "d": 0.05 }, "drives": { "creative": -0.16 } }
+  },
+  {
+    "id": "watch_weather",
+    "label": "趴在窗台看云和天色变化，顺便吹会儿风",
+    "place": "窗台",
+    "times": [],
+    "durationMin": [8, 20],
+    "yields": "sight",
+    "effects": { "energy": 0.06, "pad": { "p": 0.05, "a": -0.04 } }
   },
   {
     "id": "watch_bazaar",

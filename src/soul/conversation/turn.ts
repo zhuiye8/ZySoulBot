@@ -303,6 +303,7 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
 
   const isStrained = input.mode === 'chat' && deps.relations.isStrained(input.userId)
   const bodyState = deps.body.state(now)
+  const isBriefGreeting = input.mode === 'chat' && !input.images?.length && isTrivialMessage(input.text)
 
   if (input.mode === 'chat') {
     const anchors = pickVoiceAnchors(deps.persona, rel.turns + history.length + now.getMinutes(), 2)
@@ -323,24 +324,29 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
       sharedStories: shared,
       lastContactIso: lastContact,
     }))
-    const recalled = deps.memory.recallForTurn({
-      listener: input.userId,
-      tier,
-      isGroup,
-      query: input.text,
-      now,
-      limit: 6,
-      valence: rel.valence,
-      isStrained,
-      nameOf: (u) => deps.relations.nameOf(u),
-    })
-    if (recalled.text) {
-      dynamicParts.push(`想起来的几件事：\n${recalled.text}`)
+    // 极简寒暄（你好/在吗/早安等）不把后台独处记忆灌进当轮，避免张口报独处行程
+    if (!isBriefGreeting) {
+      const recalled = deps.memory.recallForTurn({
+        listener: input.userId,
+        tier,
+        isGroup,
+        query: input.text,
+        now,
+        limit: 6,
+        valence: rel.valence,
+        isStrained,
+        nameOf: (u) => deps.relations.nameOf(u),
+      })
+      if (recalled.text) {
+        dynamicParts.push(`想起来的几件事：\n${recalled.text}`)
+      }
     }
   }
 
   const worldHaystack = [input.text, ...history.slice(-4).map((m) => m.content)].join('\n')
-  const worldSnippet = pickRelevantWorldFacts(deps.persona, worldHaystack, 500)
+  const worldSnippet = isBriefGreeting && history.length === 0
+    ? ''
+    : pickRelevantWorldFacts(deps.persona, worldHaystack, 500)
   if (worldSnippet) {
     dynamicParts.push(`相关世界记忆：\n${worldSnippet}`)
   }
@@ -377,8 +383,13 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
     const identityHint = identityChallenge
       ? '如果对方嫌刚才那句拗口，就当场换句更自然的口语；如果是直球追问身份，就轻快说清你是角色本人，绝不跳出角色自称 AI、自称在扮演或解释程序实现。'
       : ''
+    const greetingHint = isBriefGreeting
+      ? (rel.turns === 0
+        ? '对方只是随手打了个极简招呼，像真人在 QQ 上一样随口回 3–15 字就够（比如「你好呀，你是？」或轻快应一声），不要一上来就自报全名、汇报行程或端出巴扎/净善宫/木头设定。'
+        : '对方只是简短打招呼或应一声，随手短句接住就好（3–20 字内），对方没问起近况时不必主动汇报行程或设定。')
+      : ''
     dynamicParts.push(
-      `（开口前先写一行简短的 <inner>行为:接话/分享当下见闻/表达困惑/温和坚持/静静陪着/提问 | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的自然口语回复。${spineHint}${identityHint}「提问」不是默认选项，尤其打招呼或刚问过时优先自然接话；不要凭空编造正在削木头或做拼图，只有此刻状态里真在做某事才顺口提；说话简短轻盈（多数 1–2 句、25–50 字内），不用破折号「——」和「我这边/所以」书面腔；<inner> 里的内容不会发给对方，也不会记进对话历史。）`,
+      `（开口前先写一行简短的 <inner>行为:接话/分享当下见闻/表达困惑/温和坚持/静静陪着/提问 | 独立判断:… | 口吻:…</inner>，紧接着换行写出要发给对方的自然口语回复。${spineHint}${identityHint}${greetingHint}不要为了撑场子连续多轮追问（初见陌生人打招呼顺口问一句「你是？」完全自然）；平时就像真人在 QQ 聊天，对方没问起住处、行程或手头的事时别刻意报家门、别硬塞巴扎/净善宫/木头设定；说话简短轻盈（短寒暄 3–15 字，日常多数 1–2 句、20–45 字内），不用破折号「——」和「我这边/所以」书面腔；<inner> 里的内容不会发给对方，也不会记进对话历史。）`,
     )
   }
 
