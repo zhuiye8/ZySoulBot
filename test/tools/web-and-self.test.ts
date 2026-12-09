@@ -54,6 +54,44 @@ describe('Web tools (SSRF guard, MCP search, web_fetch)', () => {
     const blocked = await reg.get('web_fetch')!.execute({ url: 'http://127.0.0.1:8788' }, ctx)
     assert.equal(blocked.isError, true)
   })
+
+  it('routes Gemini web_search to native generateContent with google_search grounding and ignores thought parts', async () => {
+    let seenUrl = ''
+    let seenKey = ''
+    let seenBody: Record<string, unknown> = {}
+    const fakeFetch: typeof fetch = async (input, init) => {
+      seenUrl = String(input)
+      seenKey = String((init?.headers as Record<string, string> | undefined)?.['x-goog-api-key'] ?? '')
+      seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return Response.json({
+        candidates: [{
+          content: {
+            parts: [
+              { thought: true, text: 'internal reasoning should not appear' },
+              { text: '北京今日晴，最高 2℃。' },
+            ],
+          },
+        }],
+      })
+    }
+
+    const reg = new InMemoryToolRegistry()
+    registerWebTools(reg, {
+      responses: {
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: 'gem-secret',
+        model: 'gemini-3.8-flash',
+      },
+      fetchImpl: fakeFetch,
+    })
+    const ctx = { botId: 'nahida', threadKey: 'qq:private:1', userId: '1', userName: '追夜', isGroup: false, solo: false, now: new Date() }
+    const res = await reg.get('web_search')!.execute({ query: '北京今天天气' }, ctx)
+    assert.equal(seenUrl, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent')
+    assert.equal(seenKey, 'gem-secret')
+    assert.deepEqual(seenBody.tools, [{ google_search: {} }])
+    assert.equal(res.output, '北京今日晴，最高 2℃。')
+    assert.doesNotMatch(res.output, /internal reasoning/)
+  })
 })
 
 describe('Self-life tools (diary, reminder, note_thought)', () => {

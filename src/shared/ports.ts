@@ -1,5 +1,5 @@
 // 公开领域契约与端口接口：soul 仅认这里，绝不依赖外部适配器、框架或具体数据库。
-export type ReasoningEffort = 'low' | 'high' | 'max'
+export type ReasoningEffort = 'minimal' | 'low' | 'high' | 'max'
 export type FinishReason = 'stop' | 'tool_calls' | 'length' | 'timeout' | 'content_filter' | 'error'
 
 export const EMOTION_KINDS = [
@@ -33,6 +33,8 @@ export interface ToolCall {
   id: string
   name: string
   arguments: string // raw JSON string
+  /** Gemini 3/4 等 OpenAI 兼容接口在 tool_calls 上返回的扩展字段（含 google.thought_signature），必须原样回传 */
+  extraContent?: Record<string, unknown>
 }
 
 export interface ChatMessage {
@@ -44,6 +46,8 @@ export interface ChatMessage {
   name?: string
   /** DeepSeek thinking+tools 等模式要求在后续工具回传中保留推理正文 */
   reasoningContent?: string
+  /** Gemini 等兼容接口在 assistant 消息上附带的扩展字段，原样回传 */
+  extraContent?: Record<string, unknown>
 }
 
 export interface ToolSpec {
@@ -77,6 +81,7 @@ export interface ChatResponse {
   usage: TokenUsage
   model: string
   reasoningContent?: string
+  extraContent?: Record<string, unknown>
 }
 
 export interface ChatModel {

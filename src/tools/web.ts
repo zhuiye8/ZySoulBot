@@ -207,6 +207,45 @@ async function callStreamableMcp(
   return texts.join('\n').trim()
 }
 
+function isGeminiSearchBase(baseUrl: string, model: string): boolean {
+  return /generativelanguage\.googleapis\.com/i.test(baseUrl)
+    || (/\/v1beta\/openai\/?$/i.test(baseUrl) && /^gemini-/i.test(model.trim()))
+}
+
+async function callGeminiGoogleSearch(
+  cfg: NonNullable<WebSearchConfig['responses']>,
+  query: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  const nativeBase = cfg.baseUrl.replace(/\/+$/, '').replace(/\/openai$/i, '')
+  const key = resolveEnvValue(cfg.apiKey)
+  const url = `${nativeBase}/models/${encodeURIComponent(cfg.model)}:generateContent`
+  const res = await fetchImpl(url, {
+    ...jsonPost({
+      systemInstruction: {
+        parts: [{ text: '只用简洁中文总结搜索到的最新客观事实，不带客套话，控制在 400 字以内。' }],
+      },
+      contents: [{ role: 'user', parts: [{ text: query }] }],
+      tools: [{ google_search: {} }],
+    }, { 'x-goog-api-key': key }),
+    signal: requestSignal(timeoutMs, signal),
+  })
+  if (!res.ok) throw new Error(`Gemini search HTTP ${res.status}`)
+  const data = (await res.json()) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> }
+    }>
+  }
+  const parts = data.candidates?.[0]?.content?.parts ?? []
+  return parts
+    .filter((p) => !p.thought && typeof p.text === 'string' && p.text.trim())
+    .map((p) => p.text!.trim())
+    .join('\n')
+    .trim()
+}
+
 async function callResponsesSearch(
   cfg: NonNullable<WebSearchConfig['responses']>,
   query: string,
@@ -214,6 +253,9 @@ async function callResponsesSearch(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<string> {
+  if (isGeminiSearchBase(cfg.baseUrl, cfg.model)) {
+    return callGeminiGoogleSearch(cfg, query, fetchImpl, timeoutMs, signal)
+  }
   const base = cfg.baseUrl.replace(/\/+$/, '')
   const key = resolveEnvValue(cfg.apiKey)
   const res = await fetchImpl(`${base}/responses`, {

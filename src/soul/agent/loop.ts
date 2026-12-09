@@ -217,6 +217,7 @@ export async function runAgentLoop(deps: {
       content: res.content,
       toolCalls: res.toolCalls,
       ...(res.reasoningContent ? { reasoningContent: res.reasoningContent } : {}),
+      ...(res.extraContent ? { extraContent: res.extraContent } : {}),
     })
 
     for (const tc of res.toolCalls) {

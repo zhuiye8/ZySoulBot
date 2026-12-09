@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createTtsAdapter } from '../../src/llm/tts.ts'
+import { createOpenAIChatModel } from '../../src/llm/openai-chat.ts'
+import { runAgentLoop } from '../../src/soul/agent/loop.ts'
+import { SqliteSoulStore } from '../../src/storage/sqlite-store.ts'
+import { InMemoryToolRegistry, toolSpec } from '../../src/tools/registry.ts'
 import { cloneMurekaVocal, createMurekaAdapter } from '../../src/llm/mureka.ts'
 import { tagStickerImage } from '../../src/llm/sticker-tagger.ts'
 import type { ChatModel } from '../../src/shared/ports.ts'
@@ -144,4 +148,80 @@ test('tagStickerImage parses VLM emotion tags via Zod', async () => {
   const tagged = await tagStickerImage(fakeModel, { bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png' })
   assert.deepEqual(tagged.emotions, ['humor', 'curiosity'])
   assert.equal(tagged.description, '纳西妲歪头微笑')
+})
+
+test('OpenAIChatModel round-trips Gemini thought_signature, normalizes max effort, and infers hidden reasoning tokens', async () => {
+  const sentBodies: Array<Record<string, unknown>> = []
+  const fakeFetch: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    sentBodies.push(body)
+    if (sentBodies.length === 1) {
+      return Response.json({
+        model: 'gemini-4-hydrogen',
+        choices: [{
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: null,
+            extra_content: { google: { msg_tag: 'm1' } },
+            tool_calls: [{
+              id: 'call_gem_1',
+              type: 'function',
+              function: { name: 'ping_tool', arguments: '{"x":1}' },
+              extra_content: { google: { thought_signature: 'SIG_BASE64_ABC==' } },
+            }],
+          },
+        }],
+        usage: { prompt_tokens: 100, completion_tokens: 12, total_tokens: 240 },
+      })
+    }
+    return Response.json({
+      model: 'gemini-4-hydrogen',
+      choices: [{
+        finish_reason: 'stop',
+        message: { role: 'assistant', content: '好啦，已经记下咯' },
+      }],
+      usage: { prompt_tokens: 180, completion_tokens: 10, total_tokens: 220 },
+    })
+  }
+
+  const model = createOpenAIChatModel({
+    id: 'gem-test',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: 'fake-key',
+    model: 'gemini-4-hydrogen',
+    fetchImpl: fakeFetch,
+  })
+  const store = new SqliteSoulStore(':memory:')
+  const tools = new InMemoryToolRegistry()
+  tools.register({
+    layer: 'explore',
+    spec: toolSpec('ping_tool', 'test', { x: 'num' }, ['x']),
+    async execute() { return { output: 'ok', foldSummary: 'ping ok' } },
+  })
+  try {
+    const res = await runAgentLoop({ model, tools, store }, {
+      traceId: 'tr_gem',
+      scene: 'chat',
+      staticSystemPrompt: '你是纳西妲',
+      history: [],
+      dynamicFacts: '',
+      userText: '测一下',
+      isGroup: false,
+      toolLayers: ['explore'],
+      reasoningEffort: 'max',
+      toolCtx: { botId: 'nahida', threadKey: 'qq:private:1', userId: '1', userName: 'u', isGroup: false, solo: false, now: new Date() },
+    })
+    assert.equal(res.reply, '好啦，已经记下咯')
+    assert.equal(sentBodies.length, 2)
+    assert.equal(sentBodies[0]!.reasoning_effort, 'high')
+    const secondMsgs = sentBodies[1]!.messages as Array<Record<string, unknown>>
+    const assistantMsg = secondMsgs.find((m) => m.role === 'assistant')!
+    assert.deepEqual(assistantMsg.extra_content, { google: { msg_tag: 'm1' } })
+    const echoedCalls = assistantMsg.tool_calls as Array<Record<string, unknown>>
+    assert.deepEqual(echoedCalls[0]!.extra_content, { google: { thought_signature: 'SIG_BASE64_ABC==' } })
+    assert.equal(res.totalUsage.reasoningTokens, 158)
+  } finally {
+    store.close()
+  }
 })
