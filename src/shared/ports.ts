@@ -457,6 +457,19 @@ export interface TraceEntry {
   createdAt?: string
 }
 
+export interface GroupLogEntry {
+  id: number
+  groupId: string
+  userId: string
+  userName: string
+  content: string
+  hasImage: boolean
+  atMe: boolean
+  mode: 'shadow' | 'active'
+  triggers: Record<string, unknown>
+  createdAt: string
+}
+
 // ── 统一存储仓储契约（由 src/storage/sqlite-store.ts 实现）──────────────
 export type NewEntry<T extends { id: number; createdAt: string }> =
   Omit<T, 'id' | 'createdAt'> & Partial<Pick<T, 'createdAt'>>
@@ -531,6 +544,10 @@ export interface SoulStore {
   tokenDailySeries(days?: number): Array<{ day: string; calls: number; input: number; cached: number; output: number; costCny: number }>
   logTrace(entry: TraceEntry): void
   recentTraces(limit: number, event?: string): TraceEntry[]
+
+  // 群聊滚动日志（用于静默流量观测与未来爬楼总结，与 30 条对话压缩解耦）
+  appendGroupLog(entry: NewEntry<GroupLogEntry>, maxRowsPerGroup?: number): GroupLogEntry
+  recentGroupLogs(groupId: string, limit?: number): GroupLogEntry[]
 
   // 一键清空单 bot 运行记忆（不动人设）
   wipeRuntimeData(): void

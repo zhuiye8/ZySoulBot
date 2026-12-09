@@ -27,6 +27,7 @@ import type {
   DesireRecord,
   DesireStage,
   EmotionCause,
+  GroupLogEntry,
   MemoryItem,
   NewEntry,
   NewMemory,
@@ -95,6 +96,20 @@ CREATE INDEX IF NOT EXISTS idx_tokens_created ON token_ledger(created_at);
 ${traceRow.createTable}
 CREATE INDEX IF NOT EXISTS idx_traces_created ON traces(id DESC);
 CREATE INDEX IF NOT EXISTS idx_traces_event ON traces(event, id DESC);
+
+CREATE TABLE IF NOT EXISTS group_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  content TEXT NOT NULL,
+  has_image INTEGER NOT NULL DEFAULT 0,
+  at_me INTEGER NOT NULL DEFAULT 0,
+  mode TEXT NOT NULL DEFAULT 'shadow',
+  triggers_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_group_log_group ON group_log(group_id, id DESC);
 `
 
 function rowToMemory(row: Record<string, unknown>): MemoryItem {
@@ -614,6 +629,75 @@ export class SqliteSoulStore implements SoulStore {
     return rows.map(traceRow.read)
   }
 
+  // ── 群聊滚动日志（静默流量观测 / 爬楼底表，按群自动限量清理）───────────
+  appendGroupLog(entry: NewEntry<GroupLogEntry>, maxRowsPerGroup = 2000): GroupLogEntry {
+    const createdAt = entry.createdAt ?? nowLocal()
+    const info = this.db.prepare(
+      `INSERT INTO group_log (group_id, user_id, user_name, content, has_image, at_me, mode, triggers_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      entry.groupId,
+      entry.userId,
+      entry.userName,
+      entry.content,
+      entry.hasImage ? 1 : 0,
+      entry.atMe ? 1 : 0,
+      entry.mode,
+      JSON.stringify(entry.triggers ?? {}),
+      createdAt,
+    )
+    const cap = Math.max(50, Math.floor(maxRowsPerGroup))
+    const cntRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM group_log WHERE group_id = ?').get(entry.groupId) as { cnt?: number } | undefined
+    if (Number(cntRow?.cnt ?? 0) > cap + 200) {
+      this.db.prepare(
+        `DELETE FROM group_log
+         WHERE group_id = ?
+           AND id NOT IN (SELECT id FROM group_log WHERE group_id = ? ORDER BY id DESC LIMIT ?)`,
+      ).run(entry.groupId, entry.groupId, cap)
+    }
+    return {
+      id: Number(info.lastInsertRowid),
+      groupId: entry.groupId,
+      userId: entry.userId,
+      userName: entry.userName,
+      content: entry.content,
+      hasImage: entry.hasImage,
+      atMe: entry.atMe,
+      mode: entry.mode,
+      triggers: entry.triggers ?? {},
+      createdAt,
+    }
+  }
+
+  recentGroupLogs(groupId: string, limit = 100): GroupLogEntry[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM group_log WHERE group_id = ? ORDER BY id DESC LIMIT ?',
+    ).all(groupId, limit) as Array<Record<string, unknown>>
+    return rows.reverse().map((r) => {
+      let triggers: Record<string, unknown> = {}
+      try {
+        const parsed = JSON.parse(String(r.triggers_json ?? '{}')) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          triggers = parsed as Record<string, unknown>
+        }
+      } catch {
+        triggers = {}
+      }
+      return {
+        id: Number(r.id),
+        groupId: String(r.group_id),
+        userId: String(r.user_id),
+        userName: String(r.user_name),
+        content: String(r.content),
+        hasImage: Boolean(r.has_image),
+        atMe: Boolean(r.at_me),
+        mode: r.mode === 'active' ? 'active' : 'shadow',
+        triggers,
+        createdAt: String(r.created_at),
+      }
+    })
+  }
+
   // 一键原子清空该 bot 的全部运行记忆（人设与技能文件保留）
   wipeRuntimeData(): void {
     this.db.exec(`
@@ -630,6 +714,7 @@ export class SqliteSoulStore implements SoulStore {
       DELETE FROM works;
       DELETE FROM token_ledger;
       DELETE FROM traces;
+      DELETE FROM group_log;
       COMMIT;
     `)
   }

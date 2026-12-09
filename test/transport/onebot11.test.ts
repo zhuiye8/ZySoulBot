@@ -448,3 +448,117 @@ it('keeps group authors separate and remembers only acknowledged text when QQ re
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('observes shadow groups silently with zero LLM calls, zero replies, and accurate trigger snapshots', async () => {
+  let chatCalls = 0
+  let auxCalls = 0
+  const fakeChat: ChatModel = {
+    id: 'shadow-chat',
+    model: 'fake',
+    async complete(): Promise<ChatResponse> {
+      chatCalls += 1
+      return {
+        content: '不应触发',
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { inputTokens: 1, cachedTokens: 0, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 },
+        model: 'fake',
+      }
+    },
+  }
+  const fakeAux: ChatModel = {
+    id: 'shadow-aux',
+    model: 'fake',
+    async complete(): Promise<ChatResponse> {
+      auxCalls += 1
+      return {
+        content: '{}',
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { inputTokens: 1, cachedTokens: 0, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 },
+        model: 'fake',
+      }
+    },
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'zysoul-shadow-'))
+  const ws = new FakeWs()
+  let nowMs = Date.parse('2026-12-09T11:15:00+08:00')
+  const app = createApp(ZysoulConfigSchema.parse({
+    chatLlm: { baseUrl: 'https://example.test', apiKey: 'offline', model: 'offline' },
+    bots: [{
+      id: 'nahida',
+      selfId: '3164305169',
+      napcatWs: 'ws://127.0.0.1:3003',
+      dataDir: dir,
+      personaDir: fileURLToPath(new URL('../../personas/nahida', import.meta.url)),
+      access: { users: [], groups: ['1129310455'], admins: [] },
+      group: { observeOnlyGroups: ['278784834'], ignoreUserIds: ['999000'] },
+      batch: { groupQuietMs: 5, groupMaxWaitMs: 20, groupMaxExtensions: 0, privateQuietMs: 0 },
+    }],
+  }), {
+    inMemoryDb: true,
+    listenAdmin: false,
+    chatModelOverride: fakeChat,
+    auxModelOverride: fakeAux,
+    clock: { now: () => new Date(nowMs) },
+    wsFactory() {
+      queueMicrotask(() => ws.triggerOpen())
+      return ws
+    },
+  })
+
+  const pushGroup = (userId: number, nickname: string, text: string, atMe = false) => {
+    ws.pushEvent({
+      post_type: 'message',
+      message_type: 'group',
+      group_id: 278784834,
+      user_id: userId,
+      sender: { nickname },
+      message: [...(atMe ? [{ type: 'at', data: { qq: '3164305169' } }] : []), { type: 'text', data: { text } }],
+    })
+  }
+
+  try {
+    await app.start()
+    const store = app.bots[0]!.store
+
+    pushGroup(1001, '路人甲', '今天中午吃什么呀？')
+    nowMs += 25_000
+    pushGroup(1002, '路人乙', '好累啊不想上班')
+    nowMs += 25_000
+    pushGroup(1003, '路人丙', '群里纳西妲在不在')
+    nowMs += 25_000
+    pushGroup(1004, '路人丁', '帮我总结下刚才聊了啥', true)
+    nowMs += 25_000
+    pushGroup(999000, '元宝Bot', '纳西妲今日总结如下')
+
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await app.queue.enqueue('nahida', async () => {})
+
+    assert.equal(chatCalls, 0)
+    assert.equal(auxCalls, 0)
+    assert.equal(ws.sent.length, 0)
+    assert.equal(store.recentMessages('qq:group:278784834', 20).length, 0)
+
+    const logs = store.recentGroupLogs('278784834', 20)
+    assert.equal(logs.length, 5)
+    assert.equal(logs[0]!.triggers.looksLikeQuestion, true)
+    assert.equal(logs[0]!.triggers.wouldOldCheapGate, true)
+    assert.equal(logs[0]!.triggers.wouldConservativeTrigger, false)
+
+    assert.equal(logs[1]!.triggers.looksLikeEmotion, true)
+    assert.equal(logs[1]!.triggers.wouldConservativeTrigger, false)
+
+    assert.equal(logs[2]!.triggers.nameHit, true)
+    assert.equal(logs[2]!.triggers.wouldConservativeTrigger, true)
+
+    assert.equal(logs[3]!.atMe, true)
+    assert.equal(logs[3]!.triggers.wouldConservativeTrigger, true)
+
+    assert.equal(logs[4]!.triggers.ignoredUser, true)
+    assert.equal(logs[4]!.triggers.wouldConservativeTrigger, false)
+  } finally {
+    await app.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -181,6 +181,60 @@ export async function decideGroupChime(
 
 const ShouldWaitSchema = z.object({ wait: z.boolean() })
 
+export interface ShadowTriggerSnapshot {
+  atMe: boolean
+  nameHit: boolean
+  looksLikeQuestion: boolean
+  looksLikeEmotion: boolean
+  wouldOldCheapGate: boolean
+  wouldConservativeTrigger: boolean
+  ignoredUser: boolean
+}
+
+const QUESTION_CUE_RE = /(?:[？?]$|吗[呀啊呢哦~～]*$|怎么|为什么|为啥|谁知道|有没有|推荐|请问|求问|帮我|总结|爬楼)/u
+const EMOTION_CUE_RE = /(?:好累|累死了|烦死了|好烦|难受|崩溃|想哭|难过|郁闷|压力大|撑不住|\bemo\b)/iu
+
+function buildNameKeywords(botName: string): string[] {
+  const clean = botName.trim()
+  const base = clean ? [clean] : []
+  if (clean === '纳西妲') base.push('小吉祥草王', '草神', '布耶尔')
+  return [...new Set(base)]
+}
+
+// 静默观测（Shadow）0-Token 触发模拟器：不改真实 GroupPresence 状态，仅统计真实流量与新旧规则命中情况。
+export class GroupShadowObserver {
+  private readonly probeGate: GroupPresence
+  private readonly keywords: string[]
+  private readonly ignoreUserIds: Set<string>
+
+  constructor(opts: { botName: string; gateCfg?: GroupGateConfig; ignoreUserIds?: readonly string[] }) {
+    this.probeGate = new GroupPresence({ ...opts.gateCfg, enabled: true })
+    this.keywords = buildNameKeywords(opts.botName)
+    this.ignoreUserIds = new Set(opts.ignoreUserIds ?? [])
+  }
+
+  observe(msg: { threadKey: string; userId: string; text: string; atMe?: boolean }, nowMs: number): ShadowTriggerSnapshot {
+    const text = msg.text.trim()
+    const ignoredUser = this.ignoreUserIds.has(msg.userId)
+    const atMe = Boolean(msg.atMe)
+    const nameHit = !ignoredUser && this.keywords.some((kw) => kw.length > 0 && text.includes(kw))
+    const looksLikeQuestion = !ignoredUser && text.length >= 3 && QUESTION_CUE_RE.test(text)
+    const looksLikeEmotion = !ignoredUser && text.length >= 2 && EMOTION_CUE_RE.test(text)
+    const gate = ignoredUser
+      ? { worthJudging: false }
+      : this.probeGate.checkCheapGate(msg.threadKey, text, { atMe, nowMs })
+    return {
+      atMe,
+      nameHit,
+      looksLikeQuestion,
+      looksLikeEmotion,
+      wouldOldCheapGate: gate.worthJudging,
+      wouldConservativeTrigger: !ignoredUser && (atMe || nameHit),
+      ignoredUser,
+    }
+  }
+}
+
 // 群聊动态等待（话轮判断）：话明显停在半句时多等一轮；失败立刻回 false（不拖延）。
 export async function decideShouldWait(
   deps: { model: ChatModel | null; store: SoulStore; priceTable?: PriceTable },

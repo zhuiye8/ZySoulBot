@@ -23,7 +23,7 @@ import { StickerLibrary } from './storage/sticker-store.ts'
 import { CredentialStore } from './storage/credentials-store.ts'
 import { Soul } from './soul/index.ts'
 import { decideAttention } from './soul/conversation/attention.ts'
-import { decideGroupChime, decideShouldWait, GroupPresence, type GroupImageRef } from './soul/conversation/group.ts'
+import { decideGroupChime, decideShouldWait, GroupPresence, GroupShadowObserver, type GroupImageRef } from './soul/conversation/group.ts'
 import { isApprovalGranted, isApprovalRejected } from './soul/governance/approval.ts'
 import { createOpenAIChatModel } from './llm/openai-chat.ts'
 import { createAsrAdapter } from './llm/asr.ts'
@@ -115,6 +115,13 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
     const diary = new DiaryBook(botDir)
     const credentials = new CredentialStore(resolve(botCfg.proactivity.credentialsPath ?? join(botDir, 'credentials.json')))
     const groupPresence = new GroupPresence(botCfg.group)
+    const observeOnlySet = new Set(botCfg.group.observeOnlyGroups)
+    const ignoreUserSet = new Set(botCfg.group.ignoreUserIds)
+    const shadowObserver = new GroupShadowObserver({
+      botName: persona.name,
+      gateCfg: botCfg.group,
+      ignoreUserIds: botCfg.group.ignoreUserIds,
+    })
 
     let lastRequestedCred: string | null = null
 
@@ -455,6 +462,23 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
           store.logTrace({ traceId: 'transport', event: 'onebot_log', level, data: { msg } })
         },
         onMessage: (msg) => {
+          // 静默观测群（Shadow Mode）：硬门控拦截在任何批处理/模型调用/发送之前，100% 绝不介入会话
+          if (msg.messageType === 'group' && msg.groupId && observeOnlySet.has(msg.groupId)) {
+            const now = clock.now()
+            const sim = shadowObserver.observe(msg, now.getTime())
+            store.appendGroupLog({
+              groupId: msg.groupId,
+              userId: msg.userId,
+              userName: msg.userName || msg.userId,
+              content: msg.text || (msg.images?.length ? '[图片]' : '[非文本]'),
+              hasImage: Boolean(msg.images?.length),
+              atMe: Boolean(msg.atMe),
+              mode: 'shadow',
+              triggers: { ...sim },
+              createdAt: nowLocal(now),
+            })
+            return
+          }
           if (!accessAllowed(botCfg.access, { userId: msg.userId, groupId: msg.groupId })) {
             const key = msg.groupId ? `g:${msg.groupId}` : `u:${msg.userId}`
             const nowMs = clock.now().getTime()
@@ -464,6 +488,7 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
             }
             return
           }
+          if (msg.messageType === 'group' && ignoreUserSet.has(msg.userId)) return
           if (msg.messageType === 'private') privateBatcher.push(msg.threadKey, msg)
           else groupBatcher.push(msg.threadKey, msg)
         },

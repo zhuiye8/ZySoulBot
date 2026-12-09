@@ -125,6 +125,10 @@ export const BotConfigSchema = z.object({
     minSinceBotSpoke: z.number().int().nonnegative().default(2),
     minChars: z.number().int().nonnegative().default(3),
     chimeMin: z.number().min(0).max(1).default(0.55),
+    /** 纯旁观静默观测群（绝不回复、不调模型、不污染记忆，仅记滚动群日志与 0-token 触发模拟） */
+    observeOnlyGroups: z.array(z.string()).default([]),
+    /** 群聊忽略名单（如其他机器人 / 元宝 / 签到 Bot 的 QQ 号） */
+    ignoreUserIds: z.array(z.string()).default([]),
   }).default({}),
   batch: z.object({
     privateQuietMs: z.number().int().nonnegative().default(3000),
