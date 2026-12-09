@@ -117,6 +117,8 @@ export const BotConfigSchema = z.object({
     mcpApiKey: z.string().optional(),
     mcpToolName: z.string().optional(),
     useResponsesFallback: z.boolean().default(true),
+    /** 当 chatLlm 网关不支持 /responses 时，可让 web_search 复用 auxLlm 的 /responses 端点 */
+    useAuxForResponses: z.boolean().default(false),
   }).optional(),
   group: z.object({
     enabled: z.boolean().default(true),

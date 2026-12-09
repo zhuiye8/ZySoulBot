@@ -29,7 +29,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 function isGeminiTarget(baseUrl: string, model: string): boolean {
-  return /generativelanguage\.googleapis\.com/i.test(baseUrl) || /^gemini-/i.test(model.trim())
+  return /generativelanguage\.googleapis\.com/i.test(baseUrl) || /(?:^|\/)gemini-/i.test(model.trim())
 }
 
 function normalizeReasoningEffort(effort: ChatRequest['reasoningEffort'], baseUrl: string, model: string): string | undefined {

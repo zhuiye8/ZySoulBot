@@ -152,12 +152,15 @@ export function createApp(config: ZysoulConfig, deps: AppDeps = {}): AppHandle {
       onCredentialRequested: (name) => { lastRequestedCred = name },
     })
     if (botCfg.webSearch?.enabled !== false) {
+      const searchGateway = botCfg.webSearch?.useAuxForResponses && config.auxLlm
+        ? config.auxLlm
+        : config.chatLlm
       registerWebTools(tools, {
         mcp: botCfg.webSearch?.mcpUrl
           ? { url: botCfg.webSearch.mcpUrl, apiKey: botCfg.webSearch.mcpApiKey, toolName: botCfg.webSearch.mcpToolName }
           : undefined,
         responses: botCfg.webSearch?.useResponsesFallback !== false
-          ? { baseUrl: config.chatLlm.baseUrl, apiKey: config.chatLlm.apiKey, model: config.chatLlm.model }
+          ? { baseUrl: searchGateway.baseUrl, apiKey: searchGateway.apiKey, model: searchGateway.model }
           : undefined,
         fetchImpl: deps.fetchImpl,
       })
