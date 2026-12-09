@@ -27,6 +27,24 @@ export function timeHHMM(d: Date = new Date()): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
+const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
+
+export function dayPeriodZh(d: Date = new Date()): string {
+  const mins = d.getHours() * 60 + d.getMinutes()
+  if (mins < 5 * 60) return '凌晨'
+  if (mins < 8 * 60) return '清晨'
+  if (mins < 11 * 60 + 30) return '上午'
+  if (mins < 13 * 60 + 30) return '中午'
+  if (mins < 17 * 60 + 30) return '下午'
+  if (mins < 19 * 60 + 30) return '傍晚'
+  if (mins < 23 * 60) return '晚上'
+  return '深夜'
+}
+
+export function formatLocalClock(d: Date = new Date()): string {
+  return `${todayLocal(d)} ${WEEKDAYS_ZH[d.getDay()]} ${dayPeriodZh(d)} ${timeHHMM(d)}`
+}
+
 export function resolveEnvValue(value: string): string {
   if (/^env:/i.test(value)) return (process.env[value.slice(4)] ?? '').trim()
   return value.trim()

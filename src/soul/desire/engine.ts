@@ -12,7 +12,7 @@ import type {
   MemoryItem,
   SoulStore,
 } from '../../shared/ports.ts'
-import { nowLocal, timeHHMM } from '../../shared/time.ts'
+import { formatLocalClock, nowLocal } from '../../shared/time.ts'
 import type { BodyEngine } from '../body/engine.ts'
 import { characterGrams, sharedGramCount } from '../memory/engine.ts'
 import { personaIdentity, type PersonaPack } from '../persona/pack.ts'
@@ -486,7 +486,7 @@ ${caps.length ? caps.map((c) => `- ${c.name}：${c.summary}`).join('\n') : '（�
     ]
 
     const system = `${personaIdentity(deps.persona)}
-现在是 ${timeHHMM(now)}，身边安静，没人找你说话。刚才脑海里忽然浮起一条记忆。
+现在是 ${formatLocalClock(now)}，身边安静，没人找你说话。刚才脑海里忽然浮起一条记忆。
 它有没有让你联想到什么？什么都没想出来是最正常的（选 none），绝不硬凑，不要重复套用「A和B不是一回事」「隔着一层纸」这类哲理套话，也不要反复围绕刚做过的同一个话题打转。
 只输出严格 JSON：
 - 没特别想法：{"kind":"none"}

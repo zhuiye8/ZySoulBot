@@ -9,7 +9,7 @@ import type {
   ScheduleRecord,
   SoulStore,
 } from '../../shared/ports.ts'
-import { nowLocal, timeHHMM, todayLocal } from '../../shared/time.ts'
+import { formatLocalClock, nowLocal, timeHHMM, todayLocal } from '../../shared/time.ts'
 import { timeSlotOf } from '../body/engine.ts'
 import { MemoryEngine } from '../memory/engine.ts'
 import { personaIdentity, type PersonaPack } from '../persona/pack.ts'
@@ -320,7 +320,7 @@ export async function decideLifeAction(
   signal?: AbortSignal,
 ): Promise<LifeChoice> {
   const system = `${personaIdentity(deps.persona)}
-现在是 ${timeHHMM(inp.now)}。下面是你此刻的状态、可以做的日常活动、心里的事和想做的念头。
+现在是 ${formatLocalClock(inp.now)}。下面是你此刻的状态、可以做的日常活动、心里的事和想做的念头。
 想做什么由你自己决定，什么都不做（nothing）完全正常。只输出严格 JSON，不要其他文字。`
 
   const actLines = inp.candidateActivities

@@ -3,7 +3,7 @@
 // 绝不让无性格的通用 AI 替她决定回不回话。
 import { z } from 'zod'
 import type { ActiveActivity, ChatModel, SoulStore } from '../../shared/ports.ts'
-import { timeHHMM } from '../../shared/time.ts'
+import { formatLocalClock } from '../../shared/time.ts'
 import { completePrompt, parsePromptObject } from '../agent/model.ts'
 import type { PriceTable } from '../agent/model.ts'
 import { personaIdentity } from '../persona/pack.ts'
@@ -43,7 +43,7 @@ export function buildAttentionPrompt(inp: AttentionInput): { system: string; use
 - ignore：这条不回`
 
   const lines = [
-    `现在是 ${timeHHMM(inp.now)}。`,
+    `现在是 ${formatLocalClock(inp.now)}。`,
     `你正在${inp.activity.place}，${inp.activity.label}${leftMin > 0 && leftMin < 240 ? `（大概还要 ${leftMin} 分钟）` : ''}。`,
     ...(inp.activity.thinking ? [`你刚才心里在想：${inp.activity.thinking}`] : []),
     `\n你的状态：\n${inp.bodyFacts}`,

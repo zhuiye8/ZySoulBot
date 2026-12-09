@@ -25,6 +25,7 @@ import { Soul } from '../../src/soul/index.ts'
 import { InMemoryToolRegistry } from '../../src/tools/registry.ts'
 import { createRhythm } from '../../src/rhythm.ts'
 import { SerialQueue } from '../../src/shared/serial-queue.ts'
+import { dayPeriodZh, formatLocalClock } from '../../src/shared/time.ts'
 import { ZysoulConfigSchema } from '../../src/shared/config.ts'
 import type { ChatModel, ChatRequest, ChatResponse, StoredMessage, TransportPort } from '../../src/shared/ports.ts'
 
@@ -561,6 +562,76 @@ describe('Route A core chat experience', () => {
     } finally {
       store.close()
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('formats explicit Chinese day periods and injects a cross-period gap cue after overnight silence', async () => {
+    assert.equal(dayPeriodZh(new Date('2026-12-09T00:05:00+08:00')), '凌晨')
+    assert.equal(dayPeriodZh(new Date('2026-12-09T06:30:00+08:00')), '清晨')
+    assert.equal(dayPeriodZh(new Date('2026-12-09T10:45:00+08:00')), '上午')
+    assert.equal(dayPeriodZh(new Date('2026-12-09T12:15:00+08:00')), '中午')
+    assert.equal(dayPeriodZh(new Date('2026-12-09T15:30:00+08:00')), '下午')
+    assert.equal(dayPeriodZh(new Date('2026-12-09T18:20:00+08:00')), '傍晚')
+    assert.equal(dayPeriodZh(new Date('2026-12-09T21:00:00+08:00')), '晚上')
+    assert.equal(dayPeriodZh(new Date('2026-12-09T23:30:00+08:00')), '深夜')
+    assert.equal(formatLocalClock(new Date('2026-12-09T10:45:31+08:00')), '2026-12-09 周三 上午 10:45')
+
+    const store = new SqliteSoulStore(':memory:')
+    try {
+      const persona = loadPersonaPack(NAHIDA_PACK_DIR)
+      const body = new BodyEngine(store)
+      const memory = new MemoryEngine(store)
+      const relations = new RelationEngine(store)
+      const requests: ChatRequest[] = []
+      const chatModel: ChatModel = {
+        id: 'fake',
+        model: 'fake',
+        async complete(req) {
+          requests.push(req)
+          return okResponse('上午好呀')
+        },
+      }
+      store.appendMessage({
+        threadKey: 'qq:private:u_night',
+        role: 'user',
+        userId: 'u_night',
+        userName: '★灬☆そ',
+        content: '你好',
+        toolSummary: null,
+        mediaJson: null,
+        createdAt: '2026-12-09 00:05:51',
+      })
+      store.appendMessage({
+        threadKey: 'qq:private:u_night',
+        role: 'assistant',
+        userId: 'nahida',
+        userName: '纳西妲',
+        content: '你好呀，这么晚了还不睡',
+        toolSummary: null,
+        mediaJson: null,
+        createdAt: '2026-12-09 00:05:51',
+      })
+
+      // 1) 隔夜 10:45 重连：带上「上午 10:45」与「距上一条消息已隔 11 小时，现在已是上午」
+      const morning = new Date('2026-12-09T10:45:31+08:00')
+      await runConversationTurn(
+        { persona, store, body, memory, relations, chatModel, auxModel: null, tools: new InMemoryToolRegistry(), clock: { now: () => morning }, random: () => 0.7 },
+        { mode: 'chat', botId: 'nahida', threadKey: 'qq:private:u_night', userId: 'u_night', userName: '★灬☆そ', text: '你好' },
+      )
+      const tailMorning = requests[0]!.messages.at(-1)!.content
+      assert.match(tailMorning, /现在时间：2026-12-09 周三 上午 10:45（距上一条消息已隔 11 小时，现在已是上午；私聊/)
+
+      // 2) 11 秒后连续追问：不再显示跨时段间隔提示，但仍明确标出「上午 10:45」
+      const followUp = new Date('2026-12-09T10:45:42+08:00')
+      await runConversationTurn(
+        { persona, store, body, memory, relations, chatModel, auxModel: null, tools: new InMemoryToolRegistry(), clock: { now: () => followUp }, random: () => 0.7 },
+        { mode: 'chat', botId: 'nahida', threadKey: 'qq:private:u_night', userId: 'u_night', userName: '★灬☆そ', text: '现在几点了？' },
+      )
+      const tailFollow = requests[1]!.messages.at(-1)!.content
+      assert.match(tailFollow, /现在时间：2026-12-09 周三 上午 10:45（私聊/)
+      assert.doesNotMatch(tailFollow, /距上一条消息已隔/)
+    } finally {
+      store.close()
     }
   })
 })

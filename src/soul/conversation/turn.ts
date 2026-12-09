@@ -16,7 +16,7 @@ import type {
   ToolLayer,
   ToolRegistry,
 } from '../../shared/ports.ts'
-import { nowLocal, systemClock, timeHHMM } from '../../shared/time.ts'
+import { dayPeriodZh, formatLocalClock, formatTimeSpan, nowLocal, systemClock } from '../../shared/time.ts'
 import type { Clock } from '../../shared/time.ts'
 import { pickRelevantWorldFacts, pickVoiceAnchors } from '../persona/pack.ts'
 import type { PersonaPack } from '../persona/pack.ts'
@@ -393,8 +393,19 @@ export async function runConversationTurn(deps: ConversationDeps, input: TurnInp
     : undefined
 
   const briefGreeting = input.mode === 'chat' && !input.images?.length && isBriefGreeting(input.text, deps.persona.name)
+  const lastHistoryAt = history.at(-1)?.createdAt
+  const lastHistoryMs = lastHistoryAt
+    ? Date.parse(lastHistoryAt.includes('T') ? lastHistoryAt : lastHistoryAt.replace(' ', 'T'))
+    : Number.NaN
+  const gapFromLastMs = Number.isFinite(lastHistoryMs) ? Math.max(0, now.getTime() - lastHistoryMs) : 0
+  const crossedPeriod = Number.isFinite(lastHistoryMs)
+    && gapFromLastMs >= 2 * 3_600_000
+    && dayPeriodZh(new Date(lastHistoryMs)) !== dayPeriodZh(now)
+  const gapNote = gapFromLastMs >= 4 * 3_600_000 || crossedPeriod
+    ? `距上一条消息已隔 ${formatTimeSpan(gapFromLastMs).replace(/前$/, '')}，现在已是${dayPeriodZh(now)}；`
+    : ''
   const dynamicParts: string[] = []
-  dynamicParts.push(`现在时间：${timeHHMM(now)}（${isGroup ? '群聊，在场所有人都看得到' : input.mode === 'solo' ? '你一个人的独处时间' : `私聊，只有你和${who}两个人`}）。`)
+  dynamicParts.push(`现在时间：${formatLocalClock(now)}（${gapNote}${isGroup ? '群聊，在场所有人都看得到' : input.mode === 'solo' ? '你一个人的独处时间' : `私聊，只有你和${who}两个人`}）。`)
   if (input.mode === 'chat' && input.threadKey.startsWith('qq:')) {
     dynamicParts.push(
       briefGreeting
